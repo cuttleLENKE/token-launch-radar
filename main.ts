@@ -52,7 +52,28 @@ function copyDir(from: string, to: string): string[] {
   return done;
 }
 copyDir(join(here, 'dashboard'), join(out, 'dashboard'));
-const shots = copyDir(join(here, 'screenshots'), join(out, 'screenshots'));
+// Screenshots ship in the repository as base64 text (screenshots/<name>.b64)
+// so the whole entry travels as plain text; decode them back to images here.
+// A plain image file beside its .b64 twin is copied as-is.
+function copyShots(from: string, to: string): string[] {
+  if (!existsSync(from)) return [];
+  mkdirSync(to, { recursive: true });
+  const done: string[] = [];
+  for (const name of readdirSync(from)) {
+    if (name.startsWith('.')) continue;
+    const p = join(from, name);
+    if (!statSync(p).isFile()) continue;
+    if (name.endsWith('.b64')) {
+      const real = name.slice(0, -4);
+      writeFileSync(join(to, real), Buffer.from(readFileSync(p, 'utf8'), 'base64'));
+      done.push(real);
+    } else {
+      copyFileSync(p, join(to, name)); done.push(name);
+    }
+  }
+  return done;
+}
+const shots = copyShots(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) { process.stderr.write('radar: need 3 screenshots, found ' + shots.length + '\n'); process.exit(1); }
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: 65536, screenshots: { max: 4, max_bytes: 524288 }, dashboard: { max_files: 400, max_bytes: 4194304 } }));
 process.stdout.write(`radar: ${board.length} rows, watchlist ${snapshot.watchlist.length}/${snapshot.watchlist.length} covered, wrote board.json, data.js, dashboard/, screenshots/ (${shots.length}), dossier.json\n`);
