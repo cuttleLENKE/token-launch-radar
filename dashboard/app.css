@@ -3,7 +3,13 @@
 body{margin:0;font:15px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif;background:var(--paper);color:var(--ink)}
 .top{background:var(--ink);color:#f7f3e8;padding:26px 28px 20px}
 .brand{display:flex;align-items:center;gap:12px}
-.dot{width:16px;height:16px;border-radius:50%;background:var(--amber);box-shadow:0 0 0 5px rgba(232,163,61,.25)}
+.radar{width:46px;height:46px;flex:none}
+.radar .ring{fill:none;stroke:#476354;stroke-width:1.4}
+.radar .sweep{transform-origin:24px 24px;animation:sweep 7s linear infinite}
+.radar .sweep path{fill:rgba(232,163,61,.45)}
+.radar .blip{fill:var(--amber)}
+.radar .hub{fill:#f7f3e8}
+@keyframes sweep{to{transform:rotate(360deg)}}
 h1{margin:0;font-size:30px;letter-spacing:.5px}
 .tag{margin:8px 0 0;color:#cfd6cd;max-width:760px}
 .stats{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
@@ -16,9 +22,33 @@ h1{margin:0;font-size:30px;letter-spacing:.5px}
 .ratios{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 4px}
 .chip{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12.5px}
 .chip b{color:var(--teal-d)}
+.chip.global{background:var(--ink);border-color:var(--ink);color:#f7f3e8}
+.chip.global b{color:var(--amber)}
+.chip.fb{border-style:dashed;color:var(--mut)}
 .controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:14px 28px;position:sticky;top:0;background:var(--paper);border-bottom:2px solid var(--ink);z-index:3}
 .controls input[type=search],.controls select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font:inherit}
-.chk{font-size:14px}
+.chart{padding:16px 28px 2px;max-width:1060px}
+.chart h2{margin:0 0 8px;font-size:18px;color:var(--teal-d)}
+.chart.hero{margin:18px 28px 2px;padding:16px 20px 10px;background:var(--panel);border:2px solid var(--ink);border-radius:12px}
+.chart.hero h2{font-size:21px}
+.chart .note{margin:6px 0 0;color:var(--mut);font-size:13px}
+.scatter{width:100%;height:auto;background:var(--panel);border:1px solid var(--line)}
+.scatter .ax{stroke:var(--ink);stroke-width:1}
+.scatter .zero{stroke:var(--line);stroke-width:1;stroke-dasharray:4 3}
+.scatter .grid{stroke:var(--line);stroke-width:.5}
+.scatter .tick{font-size:11px;fill:var(--mut)}
+.scatter .lbl{font-size:11.5px;font-weight:700;fill:var(--ink);paint-order:stroke;stroke:var(--panel);stroke-width:3px}
+.scatter .pt{fill:var(--teal);opacity:.65}
+.scatter .pt.wl{fill:var(--amber);opacity:.95}
+.seg{display:flex;border:2px solid var(--ink);border-radius:999px;overflow:hidden}
+.seg button{font:inherit;font-weight:700;padding:7px 16px;border:0;background:var(--panel);color:var(--ink);cursor:pointer}
+.seg button.on{background:var(--ink);color:#f7f3e8}
+.wf{border:1px solid var(--line);border-radius:8px;background:var(--paper);padding:8px 14px;margin:8px 0}
+.wf div{display:flex;justify-content:space-between;gap:14px;padding:5px 0;border-bottom:1px dashed var(--line)}
+.wf div:last-child{border-bottom:0}
+.wf .tot{border-top:2px solid var(--ink);border-bottom:0;font-weight:800}
+.wf b{white-space:nowrap}
+.detail h3{margin:16px 0 4px;font-size:16px;color:var(--teal-d)}
 .count{margin-left:auto;font-weight:600;color:var(--teal-d)}
 main{padding:10px 28px 30px}
 table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line)}

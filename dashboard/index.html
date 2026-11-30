@@ -8,20 +8,28 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="dot"></span><h1>Token Launch Radar</h1></div>
-  <p class="tag">Every protocol that records no token yet, ranked by what its launch would be worth — and exactly how to farm it.</p>
+  <div class="brand"><svg class="radar" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" class="ring"/><circle cx="24" cy="24" r="14" class="ring"/><circle cx="24" cy="24" r="7" class="ring"/><g class="sweep"><path d="M24 24 L24 3 A21 21 0 0 1 38.8 9.2 Z"/></g><circle cx="34" cy="16" r="2.4" class="blip"/><circle cx="16" cy="31" r="2.4" class="blip"/><circle cx="24" cy="24" r="2.2" class="hub"/></svg><h1>Token Launch Radar</h1></div>
+  <p class="tag">Every eligible pre-token protocol, ranked by what its launch would be worth — and exactly how to farm it.</p>
   <div id="stats" class="stats"></div>
 </header>
+<section class="chart hero">
+  <h2>Implied value vs 7-day TVL change — full board</h2>
+  <div id="scatter"></div>
+  <p id="scatter-note" class="note"></p>
+</section>
 <section class="method">
   <h2>How the implied value is derived</h2>
   <p id="method-text"></p>
   <div id="ratios" class="ratios"></div>
 </section>
 <section class="controls">
+  <div class="seg" role="group" aria-label="Board scope">
+    <button id="view-wl" type="button">Watchlist</button>
+    <button id="view-all" type="button">Full board</button>
+  </div>
   <input id="q" type="search" placeholder="Search name or slug…" aria-label="Search">
   <select id="cat" aria-label="Category"><option value="">All categories</option></select>
   <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
-  <label class="chk"><input id="wl" type="checkbox"> Watchlist only (TVL ≥ $50M)</label>
   <span id="count" class="count"></span>
 </section>
 <main>
