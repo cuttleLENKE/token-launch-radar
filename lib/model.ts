@@ -323,11 +323,33 @@ function greedyGate(model: string, spec: ModelSpec, candidates: string[]): GateO
     curScore = best.s;
     remaining.splice(remaining.indexOf(best.term), 1);
   }
+  // Backward pass: passing a greedy step is not enough. A term admitted
+  // early can end up contributing less than the gate's margin once later
+  // terms are in, and the evidence table below prints each kept term as an
+  // ablation of the final model — so a kept term whose own ablation row
+  // would fail the printed gate rule (both tests, >0.02% relative) would
+  // contradict the table it appears in. Drop the weakest such term and
+  // re-check against the reduced model until every kept term's ablation
+  // clears the same margin the dashboard applies. A dropped term stays in
+  // the candidate list, so it is reported below as tested-and-rejected
+  // with its honest final -> final-plus-it scores.
+  for (;;) {
+    let weakest: { term: string; gain: number } | null = null;
+    for (const t of cur) {
+      const wo = scoreTerms(spec, cur.filter((x) => x !== t), cache);
+      const relL = (wo.loo - curScore.loo) / wo.loo;
+      const relW = (wo.wf - curScore.wf) / wo.wf;
+      if ((relL <= 0.0002 || relW <= 0.0002) && (!weakest || relL + relW < weakest.gain)) weakest = { term: t, gain: relL + relW };
+    }
+    if (!weakest) break;
+    cur = cur.filter((x) => x !== weakest!.term);
+    curScore = scoreTerms(spec, cur, cache);
+  }
   // Evidence rows, one semantics for the whole table: every candidate is
   // scored as an ablation of the FINAL model — a kept term as
   // final-minus-that-term -> final, a rejected term as final -> final-plus-it.
-  // (The search above still decides purely by its greedy steps; these rows
-  // only report, they do not feed back into selection.)
+  // (Selection is the greedy search plus the ablation check above; these
+  // rows only report, they do not feed back into selection.)
   for (const t of candidates) {
     if (cur.includes(t)) {
       const wo = scoreTerms(spec, cur.filter((x) => x !== t), cache);
