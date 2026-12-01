@@ -296,7 +296,6 @@ interface GateOutcome { kept: string[]; lambda: number | null; loo: number; wf: 
 function greedyGate(model: string, spec: ModelSpec, candidates: string[]): GateOutcome {
   const cache = new Map<string, Scored>();
   const tests: TermTest[] = [];
-  const lastEval = new Map<string, TermTest>();
   let cur: string[] = [];
   let curScore = scoreTerms(spec, cur, cache);
   const remaining = [...candidates];
@@ -306,24 +305,39 @@ function greedyGate(model: string, spec: ModelSpec, candidates: string[]): GateO
       const s = scoreTerms(spec, [...cur, t], cache);
       const relL = (curScore.loo - s.loo) / curScore.loo;
       const relW = (curScore.wf - s.wf) / curScore.wf;
-      const entry: TermTest = {
-        model, term: t, label: TERM_LABELS[t] ?? t,
-        loo_without: round6(curScore.loo), loo_with: round6(s.loo),
-        wf_without: round6(curScore.wf), wf_with: round6(s.wf),
-        kept: false, control: false,
-      };
-      lastEval.set(t, entry);
       if (relL > 0.0002 && relW > 0.0002 && (!best || relL + relW > best.gain)) best = { term: t, s, gain: relL + relW };
     }
     if (!best) break;
-    lastEval.get(best.term)!.kept = true;
     cur = [...cur, best.term];
     curScore = best.s;
     remaining.splice(remaining.indexOf(best.term), 1);
   }
+  // Evidence rows, one semantics for the whole table: every candidate is
+  // scored as an ablation of the FINAL model — a kept term as
+  // final-minus-that-term -> final, a rejected term as final -> final-plus-it.
+  // (The search above still decides purely by its greedy steps; these rows
+  // only report, they do not feed back into selection.)
+  for (const t of candidates) {
+    if (cur.includes(t)) {
+      const wo = scoreTerms(spec, cur.filter((x) => x !== t), cache);
+      tests.push({
+        model, term: t, label: TERM_LABELS[t] ?? t,
+        loo_without: round6(wo.loo), loo_with: round6(curScore.loo),
+        wf_without: round6(wo.wf), wf_with: round6(curScore.wf),
+        kept: true, control: false,
+      });
+    } else {
+      const w = scoreTerms(spec, [...cur, t], cache);
+      tests.push({
+        model, term: t, label: TERM_LABELS[t] ?? t,
+        loo_without: round6(curScore.loo), loo_with: round6(w.loo),
+        wf_without: round6(curScore.wf), wf_with: round6(w.wf),
+        kept: false, control: false,
+      });
+    }
+  }
   // Noise control against the final model: never a candidate, must fail.
   const ns = scoreTerms(spec, [...cur, 'noise'], cache);
-  tests.push(...[...lastEval.values()]);
   tests.push({
     model, term: 'noise', label: TERM_LABELS['noise']!,
     loo_without: round6(curScore.loo), loo_with: round6(ns.loo),
@@ -752,7 +766,9 @@ function skipSteps(p: SnapshotProtocol, econ: Econ, cover: number, fittedValue: 
   const parts: [string, number][] = [['time', econ.time_usd], ['gas', econ.gas_usd], ['deposit opportunity cost', econ.opp_usd]];
   parts.sort((a, b) => b[1] - a[1]);
   const [topName, topVal] = parts[0]!;
-  const needMult = econ.season_cost_usd / Math.max(econ.expected_share_usd, 0.01);
+  // Multiple of the fitted value at which the cover reaches 0.30x — the
+  // Marginal threshold the sentence below names (not the 1.00x Farm cover).
+  const needMult = 0.30 * econ.season_cost_usd / Math.max(econ.expected_share_usd, 0.01);
   return [
     verdictStep(p, econ, 'Skip', cover),
     `Why not: the binding cost is ${topName} — about ${money(topVal)} of the ${money(econ.season_cost_usd)} season total (gas ${money(econ.gas_usd)}, time ${money(econ.time_usd)}, deposit opportunity ${money(econ.opp_usd)}). The position of about ${money(econ.dep_mid_usd)} is a thin slice of ${money(p.tvl_usd)} TVL, so its pro-rata share of the expected launch value is only about ${money(econ.expected_share_usd)}.`,

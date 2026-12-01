@@ -14,6 +14,11 @@
   };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   var pct = function (x) { return (x * 100).toFixed(1) + '%'; };
+  // The gate's own pass rule, mirrored from lib/model.ts (greedyGate): a term
+  // passes only if BOTH held-out scores improve by more than 0.02% relative.
+  var gatePass = function (t) {
+    return (t.loo_without - t.loo_with) / t.loo_without > 0.0002 && (t.wf_without - t.wf_with) / t.wf_without > 0.0002;
+  };
 
   var params = new URLSearchParams(location.search);
   if (params.get('cat')) state.cat = params.get('cat');
@@ -36,20 +41,22 @@
     'VALUE — what a launch would be worth: a regression of ln(market cap / TVL) on the ' + R.value.n + ' priced peers (protocols in this snapshot that already record a token, with market cap and TVL both present; a protocol recording no token is never a peer). Kept terms: ' + keptLabels(R.value) + '. ' +
     'ODDS — the chance of a launch within ' + R.odds.horizon_years + ' years: a ridge-penalised logistic regression of \u201crecords a token\u201d fitted on all ' + R.odds.n + ' protocols with a known listing date. Kept terms: ' + keptLabels(R.odds) + '. The fitted prevalence curve F(age) is read cross-sectionally: for a protocol still without a token at age a, odds = (F(a+' + R.odds.horizon_years + ') \u2212 F(a)) / (1 \u2212 F(a)), its other terms held at today\u2019s values. That is a cross-sectional estimate, not a cohort follow-up. Protocols with no listing date get the board\u2019s mean odds, labelled as such in their detail view. ' +
     'The value range on each row is the interquartile range of the value model\u2019s own leave-one-out residuals on the priced peers (x' + R.value.resid_mult_lo.toFixed(2) + ' to x' + R.value.resid_mult_hi.toFixed(2) + '), and the rank range counts how far the rank could move inside those ranges. ' +
-    'Blind check: applied to the priced peers themselves, the value model\u2019s leave-one-out predictions miss the actual ratio by a median factor of x' + R.value.blind_median_miss_x.toFixed(2) + ', landing within x2 for ' + R.value.blind_within_2x_pct + '% of peers — the model is a ranking device, not a price oracle, and the ranges say so. ' +
+    'Held-out check: applied to the priced peers themselves, the value model\u2019s leave-one-out predictions miss the actual ratio by a median factor of x' + R.value.blind_median_miss_x.toFixed(2) + ', landing within x2 for ' + R.value.blind_within_2x_pct + '% of peers. The term search read these same leave-one-out scores, so read this as a calibration check, not a fresh test \u2014 the model is a ranking device, not a price oracle, and the ranges say so. ' +
     'Farm verdicts price each plan from its own figures at stated benchmarks (time at $' + R.assumptions.time_usd_per_hour + '/h, the deposit at ' + R.assumptions.risk_free_pct + '%/yr): Farm when the position\u2019s expected share of the launch value covers the season\u2019s full estimated cost, Marginal at 0.30x cover or better, otherwise Skip with the binding cost named. ' +
     'The board\u2019s scope is unchanged: of the protocols recording no token, it leaves out the Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking, Restaked BTC and CEX categories, names carrying a whole word wrapped, staked or staking, names ending in a version marker, and names beginning with an exchange name.';
+  var ctrlRows = R.term_tests.filter(function (t) { return t.control; });
+  var ctrlFailedGate = ctrlRows.length > 0 && ctrlRows.every(function (t) { return !gatePass(t); });
   $('ratios').innerHTML =
-    '<span class="chip global">Value model — kept: <b>' + esc(R.value.kept_terms.join(', ') || 'intercept only') + '</b> (blind median miss x' + R.value.blind_median_miss_x.toFixed(2) + ')</span>' +
+    '<span class="chip global">Value model — kept: <b>' + esc(R.value.kept_terms.join(', ') || 'intercept only') + '</b> (held-out median miss x' + R.value.blind_median_miss_x.toFixed(2) + ')</span>' +
     '<span class="chip global">Odds model — kept: <b>' + esc(R.odds.kept_terms.join(', ') || 'intercept only') + '</b> (Brier ' + R.odds.loo.toFixed(3) + ')</span>' +
-    '<span class="chip">Noise control: <b>rejected</b> by both tests in both models</span>';
+    '<span class="chip">Noise control: ' + (ctrlFailedGate ? '<b>failed the both-tests gate</b> in both models' : '<b>see the evidence tables below</b>') + '</span>';
 
   // ---- Evidence: term-gating tables + full-snapshot accounting.
   function testTable(model) {
     var ts = R.term_tests.filter(function (t) { return t.model === model; });
     var h = '<table class="tests"><thead><tr><th>Candidate term</th><th class="num">Leave-one-out, without \u2192 with</th><th class="num">Walk-forward, without \u2192 with</th><th>Outcome</th></tr></thead><tbody>';
     ts.forEach(function (t) {
-      var out = t.control ? (t.loo_with < t.loo_without && t.wf_with < t.wf_without ? 'CONTROL FAILED TO FAIL — not used' : 'Control, rejected as required') : t.kept ? 'Kept' : 'Rejected';
+      var out = t.control ? (gatePass(t) ? 'CONTROL FAILED TO FAIL — not used' : 'Control, rejected as required') : t.kept ? 'Kept' : 'Rejected';
       h += '<tr><td>' + esc(t.label) + '</td><td class="num">' + t.loo_without.toFixed(4) + ' \u2192 ' + t.loo_with.toFixed(4) + '</td><td class="num">' + t.wf_without.toFixed(4) + ' \u2192 ' + t.wf_with.toFixed(4) + '</td><td>' + out + '</td></tr>';
     });
     return h + '</tbody></table>';
@@ -57,7 +64,7 @@
   $('tests-value').innerHTML = testTable('value');
   $('tests-odds').innerHTML = testTable('odds');
   $('evidence-text').textContent =
-    'No term is in either model by assertion. Each candidate had to improve BOTH held-out tests fitted on this snapshot — leave-one-out over the fitting universe, and a walk-forward split by listing date (fit the older-listed 60%, test the newer 40%) — in a greedy forward search. A deterministic noise term built from a hash of the slug was run as a control against each final model and had to fail. The v2 radar\u2019s hand-set momentum, longevity and reach corrections were candidates like any other; the tables show what the tests did with them.';
+    'No term is in either model by assertion. Each candidate had to improve BOTH held-out tests fitted on this snapshot — leave-one-out over the fitting universe, and a walk-forward split by listing date (fit the older-listed 60%, test the newer 40%) — in a greedy forward search; \u201cimprove\u201d means a relative improvement of more than 0.02% on each test, so a merely positive wiggle did not count. A deterministic noise term built from a hash of the slug was run as a control against each final model and had to fail the same gate. Every row in the tables is an ablation of the final model: a kept term reads final-minus-that-term \u2192 final, a rejected term reads final \u2192 final-plus-it. The v2 radar\u2019s hand-set momentum, longevity and reach corrections were candidates like any other; the tables show what the tests did with them.';
   var A = R.accounting;
   $('accounting-text').textContent =
     'Full accounting of the snapshot\u2019s ' + A.total + ' protocols: ' + A.peers_priced + ' are priced peers (tokenised, market cap and TVL present) and fit the value model; ' + A.tokenised_unpriced + ' record a token but lack a usable market cap or TVL, so they price nothing; ' + A.board + ' record no token and pass the board\u2019s eligibility screen — those are ranked below; and ' + (A.excluded_category + A.excluded_version + A.excluded_word + A.excluded_exchange) + ' record no token but are screened out (' + A.excluded_category + ' by category, ' + A.excluded_version + ' by a version marker in the name, ' + A.excluded_word + ' by a wrapped/staked/staking word, ' + A.excluded_exchange + ' by an exchange name). Every protocol is counted exactly once.';
