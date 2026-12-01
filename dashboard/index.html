@@ -3,24 +3,33 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<title>Token Launch Radar — pre-token protocols ranked by expected launch value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
   <div class="brand"><svg class="radar" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" class="ring"/><circle cx="24" cy="24" r="14" class="ring"/><circle cx="24" cy="24" r="7" class="ring"/><g class="sweep"><path d="M24 24 L24 3 A21 21 0 0 1 38.8 9.2 Z"/></g><circle cx="34" cy="16" r="2.4" class="blip"/><circle cx="16" cy="31" r="2.4" class="blip"/><circle cx="24" cy="24" r="2.2" class="hub"/></svg><h1>Token Launch Radar</h1></div>
-  <p class="tag">Every eligible pre-token protocol, ranked by what its launch would be worth — and exactly how to farm it.</p>
+  <p class="tag">Every eligible pre-token protocol, ranked by expected launch value — a fitted value if it launches, times fitted odds that it does — and what farming it would actually cost you.</p>
   <div id="stats" class="stats"></div>
 </header>
 <section class="chart hero">
-  <h2>Implied value vs 7-day TVL change — full board</h2>
+  <h2>Expected value vs 7-day TVL change — full board</h2>
   <div id="scatter"></div>
   <p id="scatter-note" class="note"></p>
 </section>
 <section class="method">
-  <h2>How the implied value is derived</h2>
+  <h2>How the expected value is derived</h2>
   <p id="method-text"></p>
   <div id="ratios" class="ratios"></div>
+</section>
+<section class="method evidence">
+  <h2>Evidence — every term had to earn its place</h2>
+  <p id="evidence-text"></p>
+  <h3>Value model — held-out tests (mean squared error on ln ratio, lower is better)</h3>
+  <div id="tests-value"></div>
+  <h3>Launch-odds model — held-out tests (Brier score, lower is better)</h3>
+  <div id="tests-odds"></div>
+  <p id="accounting-text"></p>
 </section>
 <section class="controls">
   <div class="seg" role="group" aria-label="Board scope">
@@ -37,13 +46,14 @@
     <thead><tr>
       <th data-k="rank">#</th><th data-k="name">Protocol</th><th data-k="category">Category</th>
       <th data-k="tvl_usd" class="num">TVL</th><th data-k="change_7d" class="num">7d %</th>
-      <th data-k="implied_value_usd" class="num">Implied value</th><th>Chains</th>
+      <th data-k="odds" class="num">Launch odds (2y)</th><th data-k="implied_value_usd" class="num">Expected value</th>
+      <th data-k="cover">Farm verdict</th><th>Chains</th>
     </tr></thead>
     <tbody id="rows"></tbody>
   </table>
   <aside id="detail" class="detail" hidden></aside>
 </main>
-<footer>Implied values are this radar's own estimates from the sealed snapshot — not a prediction that any token will launch. Protocols are described as recording no token, per the snapshot.</footer>
+<footer>Expected values are this radar's own estimates from the sealed snapshot — not a prediction that any token will launch. Launch odds are a cross-sectional estimate from the snapshot's record, not a cohort follow-up. Protocols are described as recording no token, per the snapshot.</footer>
 <script src="../data.js"></script>
 <script src="app.js"></script>
 </body>

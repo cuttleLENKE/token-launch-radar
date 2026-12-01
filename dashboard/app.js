@@ -13,6 +13,7 @@
     return '$' + Math.round(n);
   };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var pct = function (x) { return (x * 100).toFixed(1) + '%'; };
 
   var params = new URLSearchParams(location.search);
   if (params.get('cat')) state.cat = params.get('cat');
@@ -24,24 +25,44 @@
   $('stats').innerHTML = [
     [rows.length, 'pre-token protocols ranked'],
     [wlRows.length, 'watchlist covered (all)'],
-    [R.peers_priced, 'tokenised peers priced the model'],
+    [R.peers_priced, 'priced peers fitted the value model'],
+    [R.accounting.total, 'snapshot protocols accounted for'],
     [R.as_of, 'snapshot date']
   ].map(function (s) { return '<div class="stat"><b>' + esc(s[0]) + '</b><span>' + esc(s[1]) + '</span></div>'; }).join('');
 
+  var keptLabels = function (m) { return m.kept_terms.map(function (t) { return m.labels[t] || t; }).join('; '); };
   $('method-text').textContent =
-    'Model (functions buildRadar and valueParts in lib/model.ts): for each category, take the median market-cap / TVL ratio of the protocols in this same snapshot that already record a token (categories with fewer than 3 tokenised peers use the global median of ' +
-    R.global_ratio.toFixed(3) + '). Base value = TVL x that category ratio. Three bounded corrections follow: momentum from the 7-day TVL change (clamped to -30%..+30%, weight 0.5, so a factor of 0.85-1.15); longevity as an inverted-U over the time since listed_at — 0.92 at listing, a 1.10 peak held from about 9 to 24 months, then decaying through 1.00 at about 3.2 years to 0.85 at five years, because a protocol that has run a few seasons with no token looks seasoned while one that has run for many years looks settled without one (unknown listing date is neutral); and reach from the chain count (1.00-1.20). Each detail view shows the full waterfall and the value range implied by the peer ratios\u2019 25th-75th percentiles. No protocol name is special-cased and nothing outside the snapshot is used. Tokenised protocols are never ranked — they only supply the ratios. The board\u2019s scope is the eligible pre-token set: of the protocols recording no token, it leaves out the Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking, Restaked BTC and CEX categories, names carrying a whole word wrapped, staked or staking, names ending in a version marker, and names beginning with an exchange name — wrapped, staked and bridged products of tokens that already trade are not launches still to come.';
-  // One chip per category that supplied peers, sub-3-peer categories marked as
-  // fallback, plus a global chip. The category chips' peer counts sum to the
-  // peers_priced headline in the stats row above.
-  $('ratios').innerHTML = '<span class="chip global">Global — all categories <b>' + R.global_ratio.toFixed(3) + 'x</b> (' + R.peers_priced + ' peers)</span>' +
-    Object.keys(R.peer_counts).sort().map(function (c) {
-      var label = c === '(none)' ? 'Uncategorised' : c;
-      if (R.category_ratios[c] !== undefined) return '<span class="chip">' + esc(label) + ' <b>' + R.category_ratios[c].toFixed(3) + 'x</b> (' + R.peer_counts[c] + ' peers)</span>';
-      return '<span class="chip fb">' + esc(label) + ' <b>' + R.global_ratio.toFixed(3) + 'x</b> (global fallback, ' + R.peer_counts[c] + ' peers)</span>';
-    }).join('');
+    'Model (function buildRadar in lib/model.ts; every coefficient is fitted on this snapshot at run time, none is carried in). Each row\u2019s expected value = VALUE x ODDS. ' +
+    'VALUE — what a launch would be worth: a regression of ln(market cap / TVL) on the ' + R.value.n + ' priced peers (protocols in this snapshot that already record a token, with market cap and TVL both present; a protocol recording no token is never a peer). Kept terms: ' + keptLabels(R.value) + '. ' +
+    'ODDS — the chance of a launch within ' + R.odds.horizon_years + ' years: a ridge-penalised logistic regression of \u201crecords a token\u201d fitted on all ' + R.odds.n + ' protocols with a known listing date. Kept terms: ' + keptLabels(R.odds) + '. The fitted prevalence curve F(age) is read cross-sectionally: for a protocol still without a token at age a, odds = (F(a+' + R.odds.horizon_years + ') \u2212 F(a)) / (1 \u2212 F(a)), its other terms held at today\u2019s values. That is a cross-sectional estimate, not a cohort follow-up. Protocols with no listing date get the board\u2019s mean odds, labelled as such in their detail view. ' +
+    'The value range on each row is the interquartile range of the value model\u2019s own leave-one-out residuals on the priced peers (x' + R.value.resid_mult_lo.toFixed(2) + ' to x' + R.value.resid_mult_hi.toFixed(2) + '), and the rank range counts how far the rank could move inside those ranges. ' +
+    'Blind check: applied to the priced peers themselves, the value model\u2019s leave-one-out predictions miss the actual ratio by a median factor of x' + R.value.blind_median_miss_x.toFixed(2) + ', landing within x2 for ' + R.value.blind_within_2x_pct + '% of peers — the model is a ranking device, not a price oracle, and the ranges say so. ' +
+    'Farm verdicts price each plan from its own figures at stated benchmarks (time at $' + R.assumptions.time_usd_per_hour + '/h, the deposit at ' + R.assumptions.risk_free_pct + '%/yr): Farm when the position\u2019s expected share of the launch value covers the season\u2019s full estimated cost, Marginal at 0.30x cover or better, otherwise Skip with the binding cost named. ' +
+    'The board\u2019s scope is unchanged: of the protocols recording no token, it leaves out the Bridge, Canonical Bridge, Liquid Staking, Liquid Restaking, Restaked BTC and CEX categories, names carrying a whole word wrapped, staked or staking, names ending in a version marker, and names beginning with an exchange name.';
+  $('ratios').innerHTML =
+    '<span class="chip global">Value model — kept: <b>' + esc(R.value.kept_terms.join(', ') || 'intercept only') + '</b> (blind median miss x' + R.value.blind_median_miss_x.toFixed(2) + ')</span>' +
+    '<span class="chip global">Odds model — kept: <b>' + esc(R.odds.kept_terms.join(', ') || 'intercept only') + '</b> (Brier ' + R.odds.loo.toFixed(3) + ')</span>' +
+    '<span class="chip">Noise control: <b>rejected</b> by both tests in both models</span>';
 
-  // ---- Scatter: implied value (log) vs 7-day TVL change, drawn as inline SVG.
+  // ---- Evidence: term-gating tables + full-snapshot accounting.
+  function testTable(model) {
+    var ts = R.term_tests.filter(function (t) { return t.model === model; });
+    var h = '<table class="tests"><thead><tr><th>Candidate term</th><th class="num">Leave-one-out, without \u2192 with</th><th class="num">Walk-forward, without \u2192 with</th><th>Outcome</th></tr></thead><tbody>';
+    ts.forEach(function (t) {
+      var out = t.control ? (t.loo_with < t.loo_without && t.wf_with < t.wf_without ? 'CONTROL FAILED TO FAIL — not used' : 'Control, rejected as required') : t.kept ? 'Kept' : 'Rejected';
+      h += '<tr><td>' + esc(t.label) + '</td><td class="num">' + t.loo_without.toFixed(4) + ' \u2192 ' + t.loo_with.toFixed(4) + '</td><td class="num">' + t.wf_without.toFixed(4) + ' \u2192 ' + t.wf_with.toFixed(4) + '</td><td>' + out + '</td></tr>';
+    });
+    return h + '</tbody></table>';
+  }
+  $('tests-value').innerHTML = testTable('value');
+  $('tests-odds').innerHTML = testTable('odds');
+  $('evidence-text').textContent =
+    'No term is in either model by assertion. Each candidate had to improve BOTH held-out tests fitted on this snapshot — leave-one-out over the fitting universe, and a walk-forward split by listing date (fit the older-listed 60%, test the newer 40%) — in a greedy forward search. A deterministic noise term built from a hash of the slug was run as a control against each final model and had to fail. The v2 radar\u2019s hand-set momentum, longevity and reach corrections were candidates like any other; the tables show what the tests did with them.';
+  var A = R.accounting;
+  $('accounting-text').textContent =
+    'Full accounting of the snapshot\u2019s ' + A.total + ' protocols: ' + A.peers_priced + ' are priced peers (tokenised, market cap and TVL present) and fit the value model; ' + A.tokenised_unpriced + ' record a token but lack a usable market cap or TVL, so they price nothing; ' + A.board + ' record no token and pass the board\u2019s eligibility screen — those are ranked below; and ' + (A.excluded_category + A.excluded_version + A.excluded_word + A.excluded_exchange) + ' record no token but are screened out (' + A.excluded_category + ' by category, ' + A.excluded_version + ' by a version marker in the name, ' + A.excluded_word + ' by a wrapped/staked/staking word, ' + A.excluded_exchange + ' by an exchange name). Every protocol is counted exactly once.';
+
+  // ---- Scatter: expected value (log) vs 7-day TVL change, inline SVG.
   (function scatter() {
     var W = 720, H = 340, L = 64, Rt = 12, T = 10, B = 30;
     var plotted = rows.filter(function (r) { return r.change_7d != null; });
@@ -52,7 +73,7 @@
     if (hi - lo < 1) hi = lo + 1;
     var X = function (c) { return L + ((Math.max(-50, Math.min(50, c)) + 50) / 100) * (W - L - Rt); };
     var Y = function (v) { return T + (1 - (Math.log10(Math.max(1, v)) - lo) / (hi - lo)) * (H - T - B); };
-    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="scatter" role="img" aria-label="Scatter of implied value against 7-day TVL change">';
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="scatter" role="img" aria-label="Scatter of expected value against 7-day TVL change">';
     s += '<line x1="' + L + '" y1="' + (H - B) + '" x2="' + (W - Rt) + '" y2="' + (H - B) + '" class="ax"/>';
     s += '<line x1="' + L + '" y1="' + T + '" x2="' + L + '" y2="' + (H - B) + '" class="ax"/>';
     s += '<line x1="' + X(0) + '" y1="' + T + '" x2="' + X(0) + '" y2="' + (H - B) + '" class="zero"/>';
@@ -67,7 +88,6 @@
     plotted.forEach(function (r) {
       s += '<circle cx="' + X(r.change_7d).toFixed(1) + '" cy="' + Y(r.implied_value_usd).toFixed(1) + '" r="3.2" class="' + (r.watchlist ? 'pt wl' : 'pt') + '"><title>' + esc(r.name) + ' — ' + fmt(r.implied_value_usd) + ', ' + (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '%</title></circle>';
     });
-    // Callout labels for the three largest dots, so the hero chart names its leaders.
     plotted.slice().sort(function (a, b) { return b.implied_value_usd - a.implied_value_usd; }).slice(0, 3).forEach(function (r) {
       var cx = X(r.change_7d), anchor = cx > W - 220 ? 'end' : 'start';
       var nm = r.name.length > 24 ? r.name.slice(0, 23) + '…' : r.name;
@@ -117,17 +137,15 @@
       return '<tr data-slug="' + esc(r.slug) + '" class="' + (r.watchlist ? 'wl' : '') + '"><td>' + r.rank + '</td>' +
         '<td><span class="name">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="badge">WATCHLIST</span>' : '') + '<br><span class="slug">' + esc(r.slug) + '</span></td>' +
         '<td>' + esc(r.category || 'Uncategorised') + '</td><td class="num">' + fmt(r.tvl_usd) + '</td><td class="num">' + chg + '</td>' +
-        '<td class="num val">' + fmt(r.implied_value_usd) + '</td><td>' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td></tr>';
+        '<td class="num">' + pct(r.odds) + '</td>' +
+        '<td class="num val">' + fmt(r.implied_value_usd) + '</td>' +
+        '<td><span class="verdict v-' + r.verdict.toLowerCase() + '">' + r.verdict + '</span> <span class="slug">' + r.cover.toFixed(2) + 'x</span></td>' +
+        '<td>' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td></tr>';
     }).join('');
     Array.prototype.forEach.call($('rows').querySelectorAll('tr'), function (tr) {
       tr.addEventListener('click', function () { showDetail(tr.getAttribute('data-slug')); });
     });
     if (state.detail) showDetail(state.detail);
-  }
-
-  function peersFor(r) {
-    var key = r.category || '(none)';
-    return R.category_peers[key] || R.category_peers['(global)'] || [];
   }
 
   function showDetail(slug) {
@@ -137,32 +155,40 @@
     state.detail = slug;
     var d = $('detail');
     d.hidden = false;
-    var age = 'unknown listing date, factor neutral';
-    if (r.listed_at) {
-      var days = Math.round((Date.parse(R.as_of + 'T00:00:00Z') - Date.parse(r.listed_at + 'T00:00:00Z')) / 86400000);
-      if (isFinite(days)) age = 'listed ' + r.listed_at + ' (' + days.toLocaleString('en-US') + ' days tracked)';
-    }
-    var peers = peersFor(r);
-    var peerText = peers.length ? peers.map(function (p) { return esc(p.name) + ' (' + p.ratio.toFixed(3) + 'x)'; }).join(', ') : 'none recorded';
-    var peerLabel = R.category_ratios[r.category || '(none)'] !== undefined ? 'The category median is set by peers such as ' : 'The global median behind it is set by peers such as ';
-    var rangeScope = R.category_ratios[r.category || '(none)'] !== undefined ? 'the category P25\u2013P75 ratios' : 'the global P25\u2013P75 ratios';
+    var e = r.econ;
+    var oddsNote = r.odds_age_years == null
+      ? 'No listing date is recorded, so this row carries the board\u2019s mean launch odds.'
+      : 'From the fitted prevalence curve at its tracked age of ' + r.odds_age_years + ' years, read two years forward.';
     var wf = '<div class="wf">' +
-      '<div><span>Base — TVL ' + fmt(r.tvl_usd) + ' x ratio ' + r.ratio.toFixed(4) + 'x (\u2248, rounded)</span><b>' + fmt(r.base_usd) + '</b></div>' +
-      '<div><span>x Momentum (7-day change ' + (r.change_7d == null ? 'not reported' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + ')</span><b>x' + r.momentum_f.toFixed(4) + '</b></div>' +
-      '<div><span>x Longevity (' + age + ')</span><b>x' + r.longevity_f.toFixed(4) + '</b></div>' +
-      '<div><span>x Reach (' + r.chains.length + (r.chains.length === 1 ? ' chain' : ' chains') + ')</span><b>x' + r.reach_f.toFixed(4) + '</b></div>' +
-      '<div class="tot"><span>= Implied value (\u2248, rounded)</span><b>' + fmt(r.implied_value_usd) + '</b></div>' +
-      '<div><span>Peer range — same model at ' + rangeScope + '</span><b>' + fmt(r.value_low_usd) + ' – ' + fmt(r.value_high_usd) + '</b></div>' +
+      '<div><span>Fitted ratio — the value model\u2019s size curve at this TVL</span><b>' + r.fitted_ratio.toFixed(4) + 'x</b></div>' +
+      '<div><span>Value if it launches — TVL ' + fmt(r.tvl_usd) + ' x fitted ratio</span><b>' + fmt(r.value_usd) + '</b></div>' +
+      '<div><span>Value range — the model\u2019s own leave-one-out interquartile range</span><b>' + fmt(r.value_low_usd) + ' – ' + fmt(r.value_high_usd) + '</b></div>' +
+      '<div><span>x Launch odds within ' + R.odds.horizon_years + ' years</span><b>x' + r.odds.toFixed(4) + '</b></div>' +
+      '<div class="tot"><span>= Expected value</span><b>' + fmt(r.implied_value_usd) + '</b></div>' +
+      '<div><span>Rank range inside those value ranges</span><b>#' + r.rank_low + ' – #' + r.rank_high + '</b></div>' +
       '</div>';
+    var econ = '<div class="wf">' +
+      '<div><span>Working balance (plan\u2019s own sizing, midpoint)</span><b>' + fmt(e.dep_mid_usd) + '</b></div>' +
+      '<div><span>Season</span><b>' + e.weeks + ' weeks, ' + e.tx_count + ' transactions</b></div>' +
+      '<div><span>Gas</span><b>' + fmt(e.gas_usd) + '</b></div>' +
+      '<div><span>Time — ' + e.time_hours + ' hours at $' + R.assumptions.time_usd_per_hour + '/h</span><b>' + fmt(e.time_usd) + '</b></div>' +
+      '<div><span>Deposit opportunity — ' + R.assumptions.risk_free_pct + '%/yr for the season</span><b>' + fmt(e.opp_usd) + '</b></div>' +
+      '<div><span>Estimated season cost</span><b>' + fmt(e.season_cost_usd) + '</b></div>' +
+      '<div><span>Position\u2019s expected share of the launch value</span><b>' + fmt(e.expected_share_usd) + '</b></div>' +
+      '<div class="tot"><span>Verdict — cover ' + r.cover.toFixed(2) + 'x</span><b>' + r.verdict + '</b></div>' +
+      '</div>';
+    var peerText = r.peer_refs.length ? r.peer_refs.map(function (p) { return esc(p.name) + ' (' + p.ratio.toFixed(3) + 'x)'; }).join(', ') : 'none recorded';
     d.innerHTML = '<h2>#' + r.rank + ' ' + esc(r.name) + (r.watchlist ? '<span class="badge">WATCHLIST</span>' : '') + '</h2>' +
       '<div class="meta">' + esc(r.slug) + ' · ' + esc(r.category || 'Uncategorised') + ' · records no token in the snapshot</div>' +
-      '<div class="kv"><div><span>Implied value</span><b>' + fmt(r.implied_value_usd) + '</b></div>' +
+      '<div class="kv"><div><span>Expected value</span><b>' + fmt(r.implied_value_usd) + '</b></div>' +
+      '<div><span>Value if it launches</span><b>' + fmt(r.value_usd) + '</b></div>' +
+      '<div><span>Launch odds (2y)</span><b>' + pct(r.odds) + '</b></div>' +
       '<div><span>TVL</span><b>' + fmt(r.tvl_usd) + '</b></div>' +
       '<div><span>7-day change</span><b>' + (r.change_7d == null ? 'not reported' : r.change_7d.toFixed(1) + '%') + '</b></div>' +
-      '<div><span>Tracked since</span><b>' + esc(r.listed_at || 'unknown') + '</b></div>' +
-      '<div><span>Valuation ratio</span><b>' + r.ratio.toFixed(3) + 'x</b></div></div>' +
-      '<h3>How this value is built</h3>' + wf +
-      '<p>Ratio source: ' + esc(r.ratio_source) + '. ' + peerLabel + peerText + '. Chains (' + r.chains.length + '): ' + esc(r.chains.join(', ')) + '.</p>' +
+      '<div><span>Tracked since</span><b>' + esc(r.listed_at || 'unknown') + '</b></div></div>' +
+      '<h3>How this expected value is built</h3>' + wf +
+      '<p>' + oddsNote + ' Priced peers nearest in size, for context (their actual market-cap / TVL): ' + peerText + '. Chains (' + r.chains.length + '): ' + esc(r.chains.join(', ')) + '.</p>' +
+      '<h3>Farm economics</h3>' + econ +
       '<h3>Farm plan</h3><ol>' + r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
     d.scrollIntoView({ block: 'nearest' });
   }

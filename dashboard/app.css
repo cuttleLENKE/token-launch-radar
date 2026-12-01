@@ -72,3 +72,11 @@ tr.wl td:first-child{border-left:5px solid var(--amber)}
 .kv div{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:6px 12px}
 .kv b{display:block;font-size:16px}
 footer{padding:16px 28px 26px;color:var(--mut);font-size:13px;max-width:900px}
+.evidence h3{margin:16px 0 6px;font-size:15.5px;color:var(--teal-d)}
+table.tests{font-size:13px;margin:6px 0 10px}
+table.tests th{background:var(--ink);padding:6px 9px;font-size:12.5px;cursor:default}
+table.tests td{padding:5px 9px}
+.verdict{border-radius:4px;font-size:11.5px;padding:1px 7px;font-weight:700;white-space:nowrap}
+.v-farm{background:var(--teal);color:#fff}
+.v-marginal{background:var(--amber);color:#241a02}
+.v-skip{background:#e4ddcd;color:var(--mut)}
