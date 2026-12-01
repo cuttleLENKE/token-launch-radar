@@ -31,6 +31,13 @@
 // residuals on the peers, and the dashboard prints the blind check: the
 // model's leave-one-out predictions scored against the peers' actual ratios.
 //
+// The v4 round widened both gates' candidate lists — a quadratic size term,
+// a hinge in ln(TVL) above the mean, the protocol's share of its category's
+// total TVL, and its size relative to its category mean now stand as
+// candidates alongside the v3 set — and widened the category shrinkage grid
+// the leave-one-out score picks from. Nothing about the gate itself changed:
+// both held-out tests, the 0.02% margin, the noise control that must fail.
+//
 // ODDS MODEL: a ridge-penalised logistic regression of "records a token" on
 // the kept terms, fitted on every protocol whose listed_at is known. The
 // fitted prevalence F(age) is read as a cross-sectional curve: for a
@@ -232,6 +239,10 @@ const TERM_LABELS: Record<string, string> = {
   momentum: 'Momentum — 7-day TVL change, clamped ±50%',
   age: 'Age — years since listing, linear + quadratic',
   reach: 'Reach — ln(1 + chain count)',
+  size_sq: 'Size curve — quadratic in centred ln(TVL)',
+  size_hi: 'Size curve — hinge in ln(TVL) above the peer mean',
+  catshare: 'Concentration — ln share of its category total TVL',
+  relsize: 'Relative size — ln(TVL) minus its category mean ln(TVL)',
   noise: 'Noise control — slug hash (must fail)',
 };
 
@@ -245,7 +256,7 @@ interface ModelSpec {
   scoreOf: (pred: number, actual: number) => number; // squared error / Brier contribution
 }
 
-const CAT_LAMBDAS = [5, 10, 25, 50];
+const CAT_LAMBDAS = [0.25, 0.5, 1, 2, 5, 10, 25, 50];
 
 function looScore(spec: ModelSpec, terms: string[], lambda: number | null): number {
   const n = spec.uni.y.length;
@@ -395,8 +406,22 @@ function featureCols(snap: Snapshot, rows: SnapshotProtocol[], meanLnTvl: number
   const age = rows.map((p) => ageYears(snap, p) ?? medianAge);
   const reach = rows.map((p) => Math.log(1 + p.chains.length));
   const noise = rows.map((p) => slugNoise(p.slug));
+  // Snapshot-level category aggregates (universe-independent, so a board row
+  // scored one at a time gets the same features as a universe row).
+  const catTvl = new Map<string, number>();
+  const catLn = new Map<string, { s: number; n: number }>();
+  for (const q of snap.protocols) {
+    const c = q.category ?? '(none)';
+    catTvl.set(c, (catTvl.get(c) ?? 0) + Math.max(q.tvl_usd, 0));
+    const e = catLn.get(c) ?? { s: 0, n: 0 };
+    e.s += Math.log(Math.max(q.tvl_usd, 1)); e.n += 1; catLn.set(c, e);
+  }
+  const catshare = rows.map((p) => Math.log(Math.max(p.tvl_usd, 1) / Math.max(catTvl.get(p.category ?? '(none)') ?? 1, 1)));
+  const relsize = rows.map((p) => { const e = catLn.get(p.category ?? '(none)'); return Math.log(Math.max(p.tvl_usd, 1)) - (e ? e.s / e.n : meanLnTvl); });
   return {
     size: [size], momentum: [momentum], reach: [reach], noise: [noise],
+    size_sq: [size.map((v) => v * v)], size_hi: [size.map((v) => Math.max(0, v))],
+    catshare: [catshare], relsize: [relsize],
     age: [age, age.map((a) => a * a)],
   };
 }
@@ -429,7 +454,7 @@ function fitModels(snap: Snapshot): FittedModels {
     predict: (fit, terms, row) => dot(fit.beta, designRow(vUni, terms, row)) + (fit.offsets?.get(vUni.cats[row]!) ?? 0),
     scoreOf: (pred, actual) => (pred - actual) * (pred - actual),
   };
-  const vGate = greedyGate('value', vSpec, ['size', 'category', 'momentum', 'age', 'reach']);
+  const vGate = greedyGate('value', vSpec, ['size', 'category', 'momentum', 'age', 'reach', 'size_sq', 'size_hi', 'catshare', 'relsize']);
   const allIdx = peers.map((_, i) => i);
   const vFit = vSpec.fit(vGate.kept, allIdx, vGate.lambda);
   // Leave-one-out predictions of the final value model: the blind check.
@@ -456,15 +481,34 @@ function fitModels(snap: Snapshot): FittedModels {
   // Warm starts make the 645 leave-one-out refits per candidate set cheap:
   // each refit starts from the full-data fit of the same term set.
   const warmCache = new Map<string, number[]>();
+  // The logistic fit itself does not depend on the category shrinkage lambda
+  // (lambda only scales the offsets computed from its residuals), and the
+  // shrinkage grid makes the gate refit the same term set on the same rows
+  // once per lambda — so fitted coefficients are cached per term set and
+  // training rows and reused exactly; only the offsets are recomputed.
+  const betaCache = new Map<string, number[]>();
+  const trainKey = (train: number[]): string => {
+    const n = oUni.y.length;
+    if (train.length === n) return 'F';
+    if (train.length === n - 1) {
+      for (let k = 0; k < train.length; k++) if (train[k] !== k) return 'L' + k;
+      return 'L' + (n - 1);
+    }
+    return 'T' + train.join(',');
+  };
   const oSpec: ModelSpec = {
     kind: 'odds', uni: oUni,
     fit: (terms, train, lambda) => {
       const key = terms.slice().sort().join('+');
-      let warm = warmCache.get(key);
-      const X = designMatrix(oUni, terms, train);
-      const yy = train.map((i) => oUni.y[i]!);
-      const beta = logitFit(X, yy, train.length === oUni.y.length ? undefined : warm);
-      if (train.length === oUni.y.length) warmCache.set(key, beta);
+      let beta = betaCache.get(key + '|' + trainKey(train));
+      if (!beta) {
+        let warm = warmCache.get(key);
+        const X = designMatrix(oUni, terms, train);
+        const yy = train.map((i) => oUni.y[i]!);
+        beta = logitFit(X, yy, train.length === oUni.y.length ? undefined : warm);
+        if (train.length === oUni.y.length) warmCache.set(key, beta);
+        betaCache.set(key + '|' + trainKey(train), beta);
+      }
       let offsets: Map<string, number> | null = null;
       if (terms.includes('category')) {
         const resid = oUni.y.map((yv, i) => yv - sigmoid(dot(beta, designRow(oUni, terms, i))));
@@ -475,7 +519,7 @@ function fitModels(snap: Snapshot): FittedModels {
     predict: (fit, terms, row) => sigmoid(dot(fit.beta, designRow(oUni, terms, row)) + (fit.offsets?.get(oUni.cats[row]!) ?? 0)),
     scoreOf: (pred, actual) => (pred - actual) * (pred - actual),
   };
-  const oGate = greedyGate('odds', oSpec, ['age', 'size', 'momentum', 'reach', 'category']);
+  const oGate = greedyGate('odds', oSpec, ['age', 'size', 'momentum', 'reach', 'category', 'catshare', 'relsize', 'size_sq']);
   const oFit = oSpec.fit(oGate.kept, dated.map((_, i) => i), oGate.lambda);
 
   // Coefficients by term, for the dashboard's model summary.
