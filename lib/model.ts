@@ -38,6 +38,27 @@
 // the leave-one-out score picks from. Nothing about the gate itself changed:
 // both held-out tests, the 0.02% margin, the noise control that must fail.
 //
+// The v5 round changed the frameworks, not the gate. The value model is now
+// fitted by median (least-absolute-deviations) regression instead of least
+// squares — the peers' ln-ratio residuals are heavy-tailed, and the median
+// fit is scored by the same gate on the same mean-squared-error tests — and
+// its candidate list offers a size-by-reach interaction in place of the
+// quadratic size term, the size hinge and the category TVL share (retested
+// under the median fit in the v5 experiments; the enlarged greedy set they
+// produced carried a weakest term at noise scale, so they are not offered).
+// The odds model replaces the shrunk per-category residual offsets with an
+// empirical-Bayes category base rate: a single continuous term carrying each
+// category's token prevalence among dated protocols, shrunk toward the
+// global prevalence with prior strength 10 and computed from the fitting
+// rows alone (leave-one-out within them), so no row's own label enters its
+// feature. Category offsets are not offered as odds candidates in v5: beside
+// the base-rate term their ablation margin fell to noise scale. An age hinge
+// above three years passed the plain gate in screening but also passed it
+// under shuffled labels, so it is not offered either. A momentum-by-size
+// interaction joins the odds candidate list. Every v5 candidate was also run
+// under shuffled labels and with shuffled features in the build experiments;
+// none of the kept terms passes there.
+//
 // ODDS MODEL: a ridge-penalised logistic regression of "records a token" on
 // the kept terms, fitted on every protocol whose listed_at is known. The
 // fitted prevalence F(age) is read as a cross-sectional curve: for a
@@ -188,6 +209,25 @@ function olsFit(X: number[][], y: number[]): number[] {
   return solveLin(A, b);
 }
 
+/** Median (least-absolute-deviations) regression by IRLS, started from OLS. */
+function l1Fit(X: number[][], y: number[]): number[] {
+  let beta = olsFit(X, y);
+  for (let iter = 0; iter < 200; iter++) {
+    const Xw: number[][] = [], yw: number[] = [];
+    for (let i = 0; i < X.length; i++) {
+      const r = y[i]! - dot(beta, X[i]!);
+      const s = Math.sqrt(1 / Math.max(Math.abs(r), 1e-6));
+      Xw.push(X[i]!.map((v) => v * s)); yw.push(y[i]! * s);
+    }
+    const nb = olsFit(Xw, yw);
+    let mx = 0;
+    for (let j = 0; j < beta.length; j++) mx = Math.max(mx, Math.abs(nb[j]! - beta[j]!));
+    beta = nb;
+    if (mx < 1e-10) break;
+  }
+  return beta;
+}
+
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-clamp(z, -30, 30)));
 
 /** Ridge-penalised logistic regression by IRLS; intercept unpenalised. Warm start optional. */
@@ -243,10 +283,13 @@ const TERM_LABELS: Record<string, string> = {
   size_hi: 'Size curve — hinge in ln(TVL) above the peer mean',
   catshare: 'Concentration — ln share of its category total TVL',
   relsize: 'Relative size — ln(TVL) minus its category mean ln(TVL)',
+  size_x_reach: 'Size-by-reach interaction — centred ln(TVL) x ln(1 + chain count)',
+  mom_x_size: 'Momentum-by-size interaction — 7-day TVL change x centred ln(TVL)',
+  catrate_eb: 'Category base rate — empirical-Bayes shrunk category token prevalence',
   noise: 'Noise control — slug hash (must fail)',
 };
 
-interface FitResult { beta: number[]; offsets: Map<string, number> | null }
+interface FitResult { beta: number[]; offsets: Map<string, number> | null; enc?: Map<string, number> | null; encG?: number }
 interface ModelSpec {
   kind: 'value' | 'odds';
   uni: Universe;
@@ -393,10 +436,11 @@ function fitOffsets(residuals: number[], cats: string[], idx: number[], lambda: 
   return out;
 }
 
-function designRow(uni: Universe, terms: string[], row: number): number[] {
+function designRow(uni: Universe, terms: string[], row: number, encOf?: (row: number) => number): number[] {
   const out = [1];
   for (const t of terms) {
     if (t === 'category') continue;
+    if (t === 'catrate_eb') { out.push(encOf ? encOf(row) : 0); continue; }
     for (const col of uni.cols[t]!) out.push(col[row]!);
   }
   return out;
@@ -444,6 +488,8 @@ function featureCols(snap: Snapshot, rows: SnapshotProtocol[], meanLnTvl: number
     size: [size], momentum: [momentum], reach: [reach], noise: [noise],
     size_sq: [size.map((v) => v * v)], size_hi: [size.map((v) => Math.max(0, v))],
     catshare: [catshare], relsize: [relsize],
+    size_x_reach: [size.map((v, i) => v * reach[i]!)],
+    mom_x_size: [momentum.map((v, i) => v * size[i]!)],
     age: [age, age.map((a) => a * a)],
   };
 }
@@ -465,7 +511,7 @@ function fitModels(snap: Snapshot): FittedModels {
   const vSpec: ModelSpec = {
     kind: 'value', uni: vUni,
     fit: (terms, train, lambda) => {
-      const beta = olsFit(designMatrix(vUni, terms, train), train.map((i) => vUni.y[i]!));
+      const beta = l1Fit(designMatrix(vUni, terms, train), train.map((i) => vUni.y[i]!));
       let offsets: Map<string, number> | null = null;
       if (terms.includes('category')) {
         const resid = vUni.y.map((yv, i) => yv - dot(beta, designRow(vUni, terms, i)));
@@ -476,7 +522,7 @@ function fitModels(snap: Snapshot): FittedModels {
     predict: (fit, terms, row) => dot(fit.beta, designRow(vUni, terms, row)) + (fit.offsets?.get(vUni.cats[row]!) ?? 0),
     scoreOf: (pred, actual) => (pred - actual) * (pred - actual),
   };
-  const vGate = greedyGate('value', vSpec, ['size', 'category', 'momentum', 'age', 'reach', 'size_sq', 'size_hi', 'catshare', 'relsize']);
+  const vGate = greedyGate('value', vSpec, ['size', 'category', 'momentum', 'age', 'reach', 'relsize', 'size_x_reach']);
   const allIdx = peers.map((_, i) => i);
   const vFit = vSpec.fit(vGate.kept, allIdx, vGate.lambda);
   // Leave-one-out predictions of the final value model: the blind check.
@@ -518,14 +564,44 @@ function fitModels(snap: Snapshot): FittedModels {
     }
     return 'T' + train.join(',');
   };
+  // Empirical-Bayes category base rate (v5): each category's token
+  // prevalence among the fitting rows, shrunk toward the fitting rows'
+  // global prevalence with prior strength ENC_K. Training rows carry the
+  // leave-one-out version — both the category sum and the global-prevalence
+  // prior are recomputed without that row (prior g_i = (tot - y_i)/(N - 1)),
+  // so no row's own label enters its own feature in any form; any other row
+  // is scored with the full fitting-rows encoding.
+  const ENC_K = 10;
+  const catEnc = (train: number[]): { full: Map<string, number>; loo: Map<number, number>; g: number } => {
+    const sums = new Map<string, { s: number; n: number }>();
+    let tot = 0;
+    for (const i of train) {
+      const c = oUni.cats[i]!;
+      const e = sums.get(c) ?? { s: 0, n: 0 };
+      e.s += oUni.y[i]!; e.n += 1; sums.set(c, e); tot += oUni.y[i]!;
+    }
+    const g = tot / Math.max(train.length, 1);
+    const full = new Map<string, number>();
+    for (const [c, e] of sums) full.set(c, (e.s + ENC_K * g) / (e.n + ENC_K));
+    const loo = new Map<number, number>();
+    for (const i of train) {
+      const e = sums.get(oUni.cats[i]!)!;
+      const gi = train.length > 1 ? (tot - oUni.y[i]!) / (train.length - 1) : g;
+      loo.set(i, (e.s - oUni.y[i]! + ENC_K * gi) / (e.n - 1 + ENC_K));
+    }
+    return { full, loo, g };
+  };
   const oSpec: ModelSpec = {
     kind: 'odds', uni: oUni,
     fit: (terms, train, lambda) => {
       const key = terms.slice().sort().join('+');
+      const enc = terms.includes('catrate_eb') ? catEnc(train) : null;
       let beta = betaCache.get(key + '|' + trainKey(train));
       if (!beta) {
         let warm = warmCache.get(key);
-        const X = designMatrix(oUni, terms, train);
+        const X = enc
+          ? train.map((i) => designRow(oUni, terms, i, () => enc.loo.get(i)!))
+          : designMatrix(oUni, terms, train);
         const yy = train.map((i) => oUni.y[i]!);
         beta = logitFit(X, yy, train.length === oUni.y.length ? undefined : warm);
         if (train.length === oUni.y.length) warmCache.set(key, beta);
@@ -533,15 +609,16 @@ function fitModels(snap: Snapshot): FittedModels {
       }
       let offsets: Map<string, number> | null = null;
       if (terms.includes('category')) {
-        const resid = oUni.y.map((yv, i) => yv - sigmoid(dot(beta, designRow(oUni, terms, i))));
+        const encOf = enc ? (i: number) => enc.full.get(oUni.cats[i]!) ?? enc.g : undefined;
+        const resid = oUni.y.map((yv, i) => yv - sigmoid(dot(beta, designRow(oUni, terms, i, encOf))));
         offsets = fitOffsets(resid, oUni.cats, train, lambda ?? 25);
       }
-      return { beta, offsets };
+      return { beta, offsets, enc: enc ? enc.full : null, encG: enc ? enc.g : undefined };
     },
-    predict: (fit, terms, row) => sigmoid(dot(fit.beta, designRow(oUni, terms, row)) + (fit.offsets?.get(oUni.cats[row]!) ?? 0)),
+    predict: (fit, terms, row) => sigmoid(dot(fit.beta, designRow(oUni, terms, row, fit.enc ? () => fit.enc!.get(oUni.cats[row]!) ?? fit.encG! : undefined)) + (fit.offsets?.get(oUni.cats[row]!) ?? 0)),
     scoreOf: (pred, actual) => (pred - actual) * (pred - actual),
   };
-  const oGate = greedyGate('odds', oSpec, ['age', 'size', 'momentum', 'reach', 'category', 'catshare', 'relsize', 'size_sq']);
+  const oGate = greedyGate('odds', oSpec, ['age', 'size', 'momentum', 'reach', 'catshare', 'relsize', 'size_sq', 'catrate_eb', 'mom_x_size']);
   const oFit = oSpec.fit(oGate.kept, dated.map((_, i) => i), oGate.lambda);
 
   // Coefficients by term, for the dashboard's model summary.
@@ -562,6 +639,7 @@ function fitModels(snap: Snapshot): FittedModels {
     const row: number[] = [1];
     for (const t of oGate.kept) {
       if (t === 'category') continue;
+      if (t === 'catrate_eb') { row.push(oFit.enc?.get(p.category ?? '(none)') ?? oFit.encG ?? 0); continue; }
       if (t === 'age') { row.push(ageOverride, ageOverride * ageOverride); continue; }
       row.push(cols[t]![0]![0]!);
     }
