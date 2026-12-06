@@ -26,9 +26,13 @@
 // token is a board candidate and never a peer) is regressed on the kept
 // terms. Category enters, if at all, as per-category offsets on the
 // residuals, shrunk toward zero by n/(n+lambda) with lambda picked from a
-// small grid by the same leave-one-out score. The value range printed per
-// row is the interquartile range of the final model's own leave-one-out
-// residuals on the peers, and the dashboard prints the blind check: the
+// small grid by the same leave-one-out score. The bands printed per row
+// (P25–P75 and P10–P90) are the leave-one-out residual quantiles of the
+// value fit, in log space, applied as multipliers to each row's implied
+// value — the same construction the dashboard's range-honesty panel tests
+// on the peers. (Bootstrap refits supply only the rank range and the
+// coefficient standard errors; their parameter-only spread is NOT what is
+// printed as a band.) The dashboard also prints the blind check: the
 // model's leave-one-out predictions scored against the peers' actual ratios.
 //
 // The v4 round widened both gates' candidate lists — a quadratic size term,
@@ -88,7 +92,11 @@ export interface BoardRow {
   slug: string; name: string; rank: number; implied_value_usd: number;
   farm_steps: string[];
 }
-export interface PeerRef { name: string; ratio: number }
+export interface PeerRef {
+  name: string; ratio: number; category: string | null;
+  tvl_usd: number; mcap_usd: number;
+  loo_pred_ratio: number; miss_x: number;
+}
 export interface Econ {
   dep_mid_usd: number; weeks: number; tx_count: number;
   gas_usd: number; time_hours: number; time_usd: number; opp_usd: number;
@@ -101,13 +109,19 @@ export interface RadarRow extends BoardRow {
   value_low_usd: number; value_high_usd: number;
   odds: number; odds_age_years: number | null;
   rank_low: number; rank_high: number;
+  ev_p10: number; ev_p25: number; ev_p75: number; ev_p90: number;
   verdict: 'Farm' | 'Marginal' | 'Skip'; cover: number;
+  deposit_usd: number; drop_usd: number; fees_usd: number; carry_usd: number;
+  net_fees_usd: number; net_tbill_usd: number; net_per_hour: number;
+  be_drop_share_pct: number | null; be_odds: number | null; be_value_usd: number | null;
+  exit_tvl_usd: number;
   econ: Econ; peer_refs: PeerRef[];
 }
 export interface TermTest {
   model: string; term: string; label: string;
   loo_without: number; loo_with: number; wf_without: number; wf_with: number;
   kept: boolean; control: boolean;
+  auc_wf: number | null;
 }
 export interface ModelEvidence {
   kept_terms: string[]; labels: Record<string, string>;
@@ -121,13 +135,35 @@ export interface Radar {
   as_of: string; floor_usd: number; rows: RadarRow[];
   value: ModelEvidence & {
     blind_median_miss_x: number; blind_within_2x_pct: number;
+    wf_median_miss_x: number; flat_loo_median_miss_x: number; flat_wf_median_miss_x: number;
     resid_mult_lo: number; resid_mult_hi: number; cat_lambda: number | null;
+    resid_mult_p10: number; resid_mult_p90: number;
   };
-  odds: ModelEvidence & { horizon_years: number; cat_lambda: number | null };
+  odds: ModelEvidence & {
+    horizon_years: number; cat_lambda: number | null;
+    auc_loo: number; auc_wf: number;
+    base_loo: number; base_wf: number;
+  };
   term_tests: TermTest[];
   accounting: Accounting;
   assumptions: { risk_free_pct: number; time_usd_per_hour: number; horizon_years: number };
   peers_priced: number; pre_token: number;
+  boot: {
+    n: number; seed: number;
+    value_se: Record<string, number>; odds_se: Record<string, number>;
+    honesty_p50_pct: number; honesty_p80_pct: number;
+    boot_peer_p50_pct: number; boot_peer_p80_pct: number;
+  };
+  farm: { deposit_cap_usd: number; deposit_tvl_frac: number; drop_share: number; horizon_weeks: number };
+  board_checksum: string;
+  set_aside_top: { name: string; tvl_usd: number; why: string }[];
+  exit_drop_pct: number;
+  a4: {
+    lambda: number | null; loo_with: number; wf_with: number;
+    loo_rel_pct: number; wf_rel_pct: number;
+    blind_miss_with: number; wf_miss_with: number;
+    noise_failed: boolean; adopted: boolean;
+  };
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -400,7 +436,7 @@ function greedyGate(model: string, spec: ModelSpec, candidates: string[]): GateO
         model, term: t, label: TERM_LABELS[t] ?? t,
         loo_without: round6(wo.loo), loo_with: round6(curScore.loo),
         wf_without: round6(wo.wf), wf_with: round6(curScore.wf),
-        kept: true, control: false,
+        kept: true, control: false, auc_wf: null,
       });
     } else {
       const w = scoreTerms(spec, [...cur, t], cache);
@@ -408,7 +444,7 @@ function greedyGate(model: string, spec: ModelSpec, candidates: string[]): GateO
         model, term: t, label: TERM_LABELS[t] ?? t,
         loo_without: round6(curScore.loo), loo_with: round6(w.loo),
         wf_without: round6(curScore.wf), wf_with: round6(w.wf),
-        kept: false, control: false,
+        kept: false, control: false, auc_wf: null,
       });
     }
   }
@@ -418,7 +454,7 @@ function greedyGate(model: string, spec: ModelSpec, candidates: string[]): GateO
     model, term: 'noise', label: TERM_LABELS['noise']!,
     loo_without: round6(curScore.loo), loo_with: round6(ns.loo),
     wf_without: round6(curScore.wf), wf_with: round6(ns.wf),
-    kept: false, control: true,
+    kept: false, control: true, auc_wf: null,
   });
   return { kept: cur, lambda: curScore.lambda, loo: curScore.loo, wf: curScore.wf, tests };
 }
@@ -451,19 +487,35 @@ function designMatrix(uni: Universe, terms: string[], idx: number[]): number[][]
 
 // ---------- the two fitted models ----------
 
+interface BootRow { p10: number; p25: number; p75: number; p90: number; rankLo: number; rankHi: number }
 interface FittedModels {
   value: {
     gate: GateOutcome; beta: number[]; offsets: Map<string, number> | null;
     meanLnTvl: number; medianAge: number; looPred: number[];
     blindMedianMissX: number; blindWithin2xPct: number; residMultLo: number; residMultHi: number;
+    residMultP10: number; residMultP90: number;
+    wfMedianMissX: number; flatLooMedianMissX: number; flatWfMedianMissX: number;
     coef: Record<string, number>;
   };
   odds: {
     gate: GateOutcome; beta: number[]; offsets: Map<string, number> | null;
     meanLnTvl: number; coef: Record<string, number>;
     prevalence: (p: SnapshotProtocol, ageOverride: number) => number;
+    aucLoo: number; aucWf: number; baseLoo: number; baseWf: number;
   };
   tests: TermTest[];
+  boot: {
+    n: number; seed: number;
+    valueSe: Record<string, number>; oddsSe: Record<string, number>;
+    honestyP50: number; honestyP80: number; bootPeerP50: number; bootPeerP80: number;
+    rows: Map<string, BootRow>;
+  };
+  a4: {
+    lambda: number | null; looWith: number; wfWith: number;
+    looRelPct: number; wfRelPct: number;
+    blindMissWith: number; wfMissWith: number;
+    noiseFailed: boolean; adopted: boolean;
+  };
 }
 
 function featureCols(snap: Snapshot, rows: SnapshotProtocol[], meanLnTvl: number, medianAge: number): Record<string, number[][]> {
@@ -494,7 +546,7 @@ function featureCols(snap: Snapshot, rows: SnapshotProtocol[], meanLnTvl: number
   };
 }
 
-function fitModels(snap: Snapshot): FittedModels {
+function fitModels(snap: Snapshot, boardProtocols: SnapshotProtocol[]): FittedModels {
   // ----- value universe: the priced peers -----
   const peers = snap.protocols.filter((p) => !noToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const peerMeanLn = peers.reduce((s, p) => s + Math.log(p.tvl_usd), 0) / peers.length;
@@ -557,7 +609,7 @@ function fitModels(snap: Snapshot): FittedModels {
   const betaCache = new Map<string, number[]>();
   const trainKey = (train: number[]): string => {
     const n = oUni.y.length;
-    if (train.length === n) return 'F';
+    if (train.length === n && train.every((v, k) => v === k)) return 'F';
     if (train.length === n - 1) {
       for (let k = 0; k < train.length; k++) if (train[k] !== k) return 'L' + k;
       return 'L' + (n - 1);
@@ -646,6 +698,187 @@ function fitModels(snap: Snapshot): FittedModels {
     return sigmoid(dot(oFit.beta, row) + (oFit.offsets?.get(p.category ?? '(none)') ?? 0));
   };
 
+  // ---------- A3: extra held-out evidence (AUC, walk-forward / flat misses) ----------
+  const aucOf = (preds: number[], ys: number[]): number => {
+    // Mann-Whitney AUC with average ranks for ties.
+    const idx = preds.map((_, i) => i).sort((a, b) => preds[a]! - preds[b]!);
+    const ranks = new Array(preds.length).fill(0);
+    for (let k = 0; k < idx.length;) {
+      let j = k;
+      while (j + 1 < idx.length && preds[idx[j + 1]!] === preds[idx[k]!]) j++;
+      const avg = (k + j) / 2 + 1;
+      for (let m = k; m <= j; m++) ranks[idx[m]!] = avg;
+      k = j + 1;
+    }
+    let sumPos = 0, nPos = 0, nNeg = 0;
+    for (let i = 0; i < ys.length; i++) { if (ys[i] === 1) { sumPos += ranks[i]!; nPos++; } else nNeg++; }
+    return nPos && nNeg ? (sumPos - (nPos * (nPos + 1)) / 2) / (nPos * nNeg) : 0.5;
+  };
+  // Value walk-forward predictions on the same dated split wfScore uses.
+  const vDated = vUni.dated, vCut = Math.floor(vDated.length * 0.6);
+  const vWfTrain = vDated.slice(0, vCut), vWfTest = vDated.slice(vCut);
+  const vWfFit = vSpec.fit(vGate.kept, vWfTrain, vGate.lambda);
+  const vWfResid = vWfTest.map((i) => vUni.y[i]! - vSpec.predict(vWfFit, vGate.kept, i));
+  const wfMedianMissX = Math.exp(median(vWfResid.map((r) => Math.abs(r))));
+  const flatWfPred = median(vWfTrain.map((i) => vUni.y[i]!));
+  const flatWfMedianMissX = Math.exp(median(vWfTest.map((i) => Math.abs(vUni.y[i]! - flatWfPred))));
+  const flatLooMedianMissX = Math.exp(median(peers.map((_, i) => {
+    const rest = vUni.y.filter((_, j) => j !== i);
+    return Math.abs(vUni.y[i]! - median(rest));
+  })));
+  // Odds leave-one-out and walk-forward predictions of the final model.
+  const oAllIdx = dated.map((_, i) => i);
+  const oLooPred = oAllIdx.map((i) => {
+    const f = oSpec.fit(oGate.kept, oAllIdx.filter((j) => j !== i), oGate.lambda);
+    return oSpec.predict(f, oGate.kept, i);
+  });
+  const aucLoo = aucOf(oLooPred, oUni.y);
+  const oDated = oUni.dated, oCut = Math.floor(oDated.length * 0.6);
+  const oWfTrain = oDated.slice(0, oCut), oWfTest = oDated.slice(oCut);
+  const oWfFit = oSpec.fit(oGate.kept, oWfTrain, oGate.lambda);
+  const aucWf = aucOf(oWfTest.map((i) => oSpec.predict(oWfFit, oGate.kept, i)), oWfTest.map((i) => oUni.y[i]!));
+  // Base-rate Brier on the same two tests: a constant prevalence predictor.
+  // LOO: each row is scored against the prevalence of the other rows.
+  // Walk-forward: the training split's prevalence, scored on the test split.
+  const oTot = oUni.y.reduce((s, v) => s + v, 0);
+  const baseLoo = oUni.y.reduce((s, yi) => { const g = (oTot - yi) / Math.max(oUni.y.length - 1, 1); return s + (g - yi) * (g - yi); }, 0) / oUni.y.length;
+  const oTrainPrev = oWfTrain.reduce((s, i) => s + oUni.y[i]!, 0) / Math.max(oWfTrain.length, 1);
+  const baseWf = oWfTest.reduce((s, i) => s + (oTrainPrev - oUni.y[i]!) * (oTrainPrev - oUni.y[i]!), 0) / Math.max(oWfTest.length, 1);
+  // Walk-forward AUC of the "with" model behind each odds ladder row.
+  for (const t of oGate.tests) {
+    const terms = t.control ? [...oGate.kept, 'noise'] : t.kept ? oGate.kept : [...oGate.kept, t.term];
+    const f = oSpec.fit(terms, oWfTrain, null);
+    t.auc_wf = round4(aucOf(oWfTest.map((i) => oSpec.predict(f, terms, i)), oWfTest.map((i) => oUni.y[i]!)));
+  }
+
+  // ---------- A4: one-shot experiment — category shrinkage (EB offsets) in
+  // the L1 value model. Adopted only if every gate passes (see build log).
+  const a4Terms = [...vGate.kept, 'category'];
+  const a4Score = scoreTerms(vSpec, a4Terms, new Map());
+  const a4LooPred = peers.map((_, i) => {
+    const f = vSpec.fit(a4Terms, allIdx.filter((j) => j !== i), a4Score.lambda);
+    return vSpec.predict(f, a4Terms, i);
+  });
+  const a4BlindMiss = Math.exp(median(peers.map((_, i) => Math.abs(vUni.y[i]! - a4LooPred[i]!))));
+  const a4WfFit = vSpec.fit(a4Terms, vWfTrain, a4Score.lambda);
+  const a4WfMiss = Math.exp(median(vWfTest.map((i) => Math.abs(vUni.y[i]! - vSpec.predict(a4WfFit, a4Terms, i)))));
+  const noiseRow = vGate.tests.find((t) => t.control)!;
+  const noiseFailed = !((noiseRow.loo_without - noiseRow.loo_with) / noiseRow.loo_without > 0.0002 &&
+    (noiseRow.wf_without - noiseRow.wf_with) / noiseRow.wf_without > 0.0002);
+  const a4RelL = (vGate.loo - a4Score.loo) / vGate.loo, a4RelW = (vGate.wf - a4Score.wf) / vGate.wf;
+  const blindRaw = Math.exp(median(absResid));
+  const a4Adopted = a4RelL > 0.0002 && a4RelW > 0.0002 && a4BlindMiss <= blindRaw && a4WfMiss <= wfMedianMissX && noiseFailed;
+
+  // ---------- A1: bootstrap uncertainty layer (fixed seed, 200 refits) ----------
+  const BOOT_N = 200, BOOT_SEED = 20261114;
+  let rngState = BOOT_SEED >>> 0;
+  const rng = (): number => { // mulberry32
+    rngState = (rngState + 0x6D2B79F5) >>> 0;
+    let t = rngState;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  // Precomputed per-board-row odds features (everything except the refit-
+  // dependent catrate_eb encoding and category offset).
+  const boardOddsFeat = boardProtocols.map((p) => {
+    const cols = featureCols(snap, [p], oddMeanLn, 0);
+    const vals: Record<string, number> = {};
+    for (const t of oGate.kept) {
+      if (t === 'age' || t === 'catrate_eb' || t === 'category') continue;
+      vals[t] = cols[t]![0]![0]!;
+    }
+    return { p, age: ageYears(snap, p), vals };
+  });
+  const prevalenceWith = (fit: FitResult, cat: string, vals: Record<string, number>, ageOverride: number): number => {
+    const row: number[] = [1];
+    for (const t of oGate.kept) {
+      if (t === 'category') continue;
+      if (t === 'catrate_eb') { row.push(fit.enc?.get(cat) ?? fit.encG ?? 0); continue; }
+      if (t === 'age') { row.push(ageOverride, ageOverride * ageOverride); continue; }
+      row.push(vals[t]!);
+    }
+    return sigmoid(dot(fit.beta, row) + (fit.offsets?.get(cat) ?? 0));
+  };
+  const bUni: Universe = {
+    slugs: boardProtocols.map((p) => p.slug), cats: boardProtocols.map((p) => p.category ?? '(none)'),
+    cols: featureCols(snap, boardProtocols, peerMeanLn, peerMedianAge),
+    y: boardProtocols.map(() => 0), dated: [],
+  };
+  const evSamples: number[][] = boardProtocols.map(() => []);
+  const rankSamples: number[][] = boardProtocols.map(() => []);
+  const peerCapSamples: number[][] = peers.map(() => []);
+  const vBetaSamples: number[][] = [], oBetaSamples: number[][] = [];
+  for (let b = 0; b < BOOT_N; b++) {
+    const vTrain: number[] = [], oTrain: number[] = [];
+    for (let k = 0; k < peers.length; k++) vTrain.push(Math.floor(rng() * peers.length));
+    for (let k = 0; k < dated.length; k++) oTrain.push(Math.floor(rng() * dated.length));
+    const vFitB = vSpec.fit(vGate.kept, vTrain, vGate.lambda);
+    const oFitB = oSpec.fit(oGate.kept, oTrain, oGate.lambda);
+    vBetaSamples.push(vFitB.beta); oBetaSamples.push(oFitB.beta);
+    const evs = boardProtocols.map((p, i) => {
+      const lnRatio = dot(vFitB.beta, designRow(bUni, vGate.kept, i)) + (vFitB.offsets?.get(bUni.cats[i]!) ?? 0);
+      return { p, i, value: p.tvl_usd * Math.exp(lnRatio) };
+    });
+    const oddsB: (number | null)[] = boardOddsFeat.map(({ p, age, vals }) => {
+      if (age === null) return null;
+      const cat = p.category ?? '(none)';
+      const fNow = prevalenceWith(oFitB, cat, vals, age);
+      const fLater = prevalenceWith(oFitB, cat, vals, age + HORIZON_YEARS);
+      return clamp((fLater - fNow) / Math.max(1 - fNow, 1e-6), 0.001, 0.999);
+    });
+    const datedOddsB = oddsB.filter((o): o is number => o !== null);
+    const meanOddsB = datedOddsB.reduce((s, v) => s + v, 0) / Math.max(datedOddsB.length, 1);
+    const evRow = evs.map((e, i) => ({ i, ev: e.value * (oddsB[i] ?? meanOddsB) }));
+    for (const e of evRow) evSamples[e.i]!.push(e.ev);
+    const order = [...evRow].sort((x, y) => y.ev - x.ev || boardProtocols[x.i]!.slug.localeCompare(boardProtocols[y.i]!.slug));
+    order.forEach((e, pos) => rankSamples[e.i]!.push(pos + 1));
+    peers.forEach((p, i) => peerCapSamples[i]!.push(p.tvl_usd * Math.exp(vSpec.predict(vFitB, vGate.kept, i))));
+  }
+  const seOf = (samples: number[][], beta: number[], uni: Universe, terms: string[]): Record<string, number> => {
+    const names = Object.keys(coefOf(uni, terms, beta));
+    const full = coefOf(uni, terms, beta);
+    const out: Record<string, number> = {};
+    names.forEach((nm, j) => {
+      const xs = samples.map((s) => {
+        // Rebuild the named coefficient from the raw beta of each refit.
+        const rec = coefOf(uni, terms, s);
+        return rec[nm]!;
+      });
+      const m = xs.reduce((a, v) => a + v, 0) / xs.length;
+      out[nm] = round4(Math.sqrt(xs.reduce((a, v) => a + (v - m) * (v - m), 0) / Math.max(xs.length - 1, 1)));
+      void full;
+    });
+    return out;
+  };
+  const bootRows = new Map<string, BootRow>();
+  boardProtocols.forEach((p, i) => {
+    const evs = [...evSamples[i]!].sort((a, b) => a - b);
+    const rks = [...rankSamples[i]!].sort((a, b) => a - b);
+    bootRows.set(p.slug, {
+      p10: quantile(evs, 0.10), p25: quantile(evs, 0.25), p75: quantile(evs, 0.75), p90: quantile(evs, 0.90),
+      rankLo: Math.max(1, Math.round(quantile(rks, 0.10))), rankHi: Math.min(boardProtocols.length, Math.round(quantile(rks, 0.90))),
+    });
+  });
+  // Range honesty, LOO construction — the SAME construction as the bands
+  // printed on every board row: each peer's leave-one-out prediction banded
+  // by the LOO residual quantiles (q25/q75, q10/q90 in log space); measured
+  // coverage on actual caps. (The bootstrap parameter-only band over the
+  // same peers is also counted, as bootPeerP50/P80, for the record; it is
+  // not printed as a row band anywhere.)
+  const q10 = quantile(vResidSorted, 0.10), q25 = quantile(vResidSorted, 0.25);
+  const q75 = quantile(vResidSorted, 0.75), q90 = quantile(vResidSorted, 0.90);
+  let in50 = 0, in80 = 0, bin50 = 0, bin80 = 0;
+  peers.forEach((p, i) => {
+    const act = Math.exp(vUni.y[i]!), pred = Math.exp(vLooPred[i]!);
+    if (act >= pred * Math.exp(q25) && act <= pred * Math.exp(q75)) in50++;
+    if (act >= pred * Math.exp(q10) && act <= pred * Math.exp(q90)) in80++;
+    const caps = [...peerCapSamples[i]!].sort((a, b) => a - b);
+    const mcap = p.mcap_usd!;
+    if (mcap >= quantile(caps, 0.25) && mcap <= quantile(caps, 0.75)) bin50++;
+    if (mcap >= quantile(caps, 0.10) && mcap <= quantile(caps, 0.90)) bin80++;
+  });
+
   return {
     value: {
       gate: vGate, beta: vFit.beta, offsets: vFit.offsets,
@@ -654,14 +887,37 @@ function fitModels(snap: Snapshot): FittedModels {
       blindWithin2xPct: Math.round((absResid.filter((r) => r < Math.log(2)).length / absResid.length) * 1000) / 10,
       residMultLo: Math.exp(quantile(vResidSorted, 0.25)),
       residMultHi: Math.exp(quantile(vResidSorted, 0.75)),
+      residMultP10: Math.exp(quantile(vResidSorted, 0.10)),
+      residMultP90: Math.exp(quantile(vResidSorted, 0.90)),
+      wfMedianMissX: Math.round(wfMedianMissX * 100) / 100,
+      flatLooMedianMissX: Math.round(flatLooMedianMissX * 100) / 100,
+      flatWfMedianMissX: Math.round(flatWfMedianMissX * 100) / 100,
       coef: coefOf(vUni, vGate.kept, vFit.beta),
     },
     odds: {
       gate: oGate, beta: oFit.beta, offsets: oFit.offsets,
       meanLnTvl: oddMeanLn, coef: coefOf(oUni, oGate.kept, oFit.beta),
       prevalence: oddsPrevalence,
+      aucLoo: round4(aucLoo), aucWf: round4(aucWf),
+      baseLoo: round6(baseLoo), baseWf: round6(baseWf),
     },
     tests: [...vGate.tests, ...oGate.tests],
+    boot: {
+      n: BOOT_N, seed: BOOT_SEED,
+      valueSe: seOf(vBetaSamples, vFit.beta, vUni, vGate.kept),
+      oddsSe: seOf(oBetaSamples, oFit.beta, oUni, oGate.kept),
+      honestyP50: Math.round((in50 / peers.length) * 1000) / 10,
+      honestyP80: Math.round((in80 / peers.length) * 1000) / 10,
+      bootPeerP50: Math.round((bin50 / peers.length) * 1000) / 10,
+      bootPeerP80: Math.round((bin80 / peers.length) * 1000) / 10,
+      rows: bootRows,
+    },
+    a4: {
+      lambda: a4Score.lambda, looWith: round6(a4Score.loo), wfWith: round6(a4Score.wf),
+      looRelPct: Math.round(a4RelL * 10000) / 100, wfRelPct: Math.round(a4RelW * 10000) / 100,
+      blindMissWith: Math.round(a4BlindMiss * 100) / 100, wfMissWith: Math.round(a4WfMiss * 100) / 100,
+      noiseFailed, adopted: a4Adopted,
+    },
   };
 }
 
@@ -897,26 +1153,63 @@ export function farmEconomics(p: SnapshotProtocol, ctx: FarmCtx, expectedValueUs
 }
 
 export type Verdict = 'Farm' | 'Marginal' | 'Skip';
-export function verdictOf(econ: Econ): { verdict: Verdict; cover: number } {
-  const cover = econ.expected_share_usd / Math.max(econ.season_cost_usd, 0.01);
-  return { verdict: cover >= 1 ? 'Farm' : cover >= 0.3 ? 'Marginal' : 'Skip', cover };
+
+// ---------- A2: farm verdicts priced net, on the standard scenario ----------
+// Standard scenario (printed on the dashboard): deposit = the smaller of
+// $10,000 and 0.02% of the protocol's TVL; drop share 7.5% of the implied
+// value; horizon 12 weeks; T-bill benchmark 4%/yr. Fees are CASH COSTS ONLY:
+// the season's gas (econ.gas_usd) — the only cash outlay in the plan's own
+// economics. Hands-on time is NOT charged as a fee (econ.time_usd stays out);
+// time is the $25/h hurdle the net must clear. Capital opportunity cost is
+// NOT a fee either (econ.opp_usd stays out) — the T-bill carry below carries
+// it, on this scenario's deposit and horizon, so nothing is charged twice.
+export const PLAN_DEPOSIT_CAP = 10000;
+export const PLAN_DEPOSIT_TVL_FRAC = 0.0002; // 0.02% of TVL
+export const PLAN_DROP_SHARE = 0.075;
+export const PLAN_HORIZON_WEEKS = 12;
+
+export interface NetPrice {
+  deposit: number; drop: number; fees: number; carry: number;
+  netFees: number; netTbill: number; netPerHour: number;
+  verdict: Verdict; cover: number;
+  beDropSharePct: number | null; beOdds: number | null; beValueUsd: number | null;
 }
 
-function verdictStep(p: SnapshotProtocol, econ: Econ, verdict: Verdict, cover: number): string {
-  return `Verdict: ${verdict}. Season economics at the stated benchmarks (time at $25/h, deposit at 4%/yr): the plan's working balance of about ${money(econ.dep_mid_usd)} over a ${econ.weeks}-week season carries an expected share of the launch value of about ${money(econ.expected_share_usd)}, against an estimated season cost of ${money(econ.season_cost_usd)} — gas about ${money(econ.gas_usd)} over ${econ.tx_count} transactions, time about ${econ.time_hours} hours (${money(econ.time_usd)}), deposit opportunity ${money(econ.opp_usd)} — a cover of ${cover.toFixed(2)}x.`;
+export function netPrice(econ: Econ, impliedUsd: number, tvlUsd: number, odds: number, valueUsd: number): NetPrice {
+  const deposit = Math.min(PLAN_DEPOSIT_CAP, PLAN_DEPOSIT_TVL_FRAC * tvlUsd);
+  const fees = Math.round(econ.gas_usd * 100) / 100; // cash costs only: gas
+  const drop = impliedUsd * PLAN_DROP_SHARE * (deposit / (tvlUsd + deposit));
+  const carry = deposit * RISK_FREE * (PLAN_HORIZON_WEEKS / 52);
+  const netFees = drop - fees;
+  const netTbill = netFees - carry;
+  const netPerHour = netTbill / Math.max(econ.time_hours, 0.01);
+  const verdict: Verdict = netTbill > 0 && netPerHour >= TIME_USD_H ? 'Farm' : netFees > 0 ? 'Marginal' : 'Skip';
+  return {
+    deposit, drop, fees, carry, netFees, netTbill, netPerHour, verdict,
+    cover: drop / Math.max(fees, 0.01),
+    beDropSharePct: drop > 0 ? (fees / drop) * PLAN_DROP_SHARE * 100 : null,
+    beOdds: drop > 0 ? odds * (fees / drop) : null,
+    beValueUsd: drop > 0 ? valueUsd * (fees / drop) : null,
+  };
 }
 
-function skipSteps(p: SnapshotProtocol, econ: Econ, cover: number, fittedValue: number): string[] {
-  const parts: [string, number][] = [['time', econ.time_usd], ['gas', econ.gas_usd], ['deposit opportunity cost', econ.opp_usd]];
-  parts.sort((a, b) => b[1] - a[1]);
-  const [topName, topVal] = parts[0]!;
-  // Multiple of the fitted value at which the cover reaches 0.30x — the
-  // Marginal threshold the sentence below names (not the 1.00x Farm cover).
-  const needMult = 0.30 * econ.season_cost_usd / Math.max(econ.expected_share_usd, 0.01);
+function verdictStep(p: SnapshotProtocol, econ: Econ, np: NetPrice): string {
+  const reason = np.verdict === 'Farm'
+    ? 'It clears both hurdles: positive after the T-bill carry and at least $25 an hour.'
+    : np.verdict === 'Marginal'
+      ? (np.netTbill <= 0 ? 'The drop covers the fees but not the T-bill carry on the deposit.' : 'Positive after the T-bill carry, but under $25 an hour for the hands-on time.')
+      : 'The modelled drop does not cover the season fees.';
+  return `Verdict: ${np.verdict}. Standard plan, priced net: deposit ${money(np.deposit)} (the smaller of $10,000 and 0.02% of TVL), drop share 7.5%, 12 weeks. Modelled drop ${money(np.drop)} = implied value x 7.5% x deposit / (TVL + deposit); fees ${money(np.fees)} are cash costs only — gas over ${econ.tx_count} transactions (the ${econ.time_hours} hands-on hours are not charged as a fee; they are the $25/h hurdle, and capital cost is the T-bill carry, not a fee); net of fees ${money(np.netFees)}; less T-bill carry ${money(np.carry)} (4%/yr x 12/52 on the deposit) leaves ${money(np.netTbill)}, or ${money(np.netPerHour)} an hour. ${reason}`;
+}
+
+function skipSteps(p: SnapshotProtocol, econ: Econ, np: NetPrice): string[] {
+  const beShare = np.beDropSharePct !== null ? np.beDropSharePct.toFixed(1) + '%' : 'n/a';
+  const beOdds = np.beOdds !== null ? (np.beOdds > 1 ? 'more than 100%' : (np.beOdds * 100).toFixed(0) + '%') : 'n/a';
+  const beValue = np.beValueUsd !== null ? money(np.beValueUsd) : 'n/a';
   return [
-    verdictStep(p, econ, 'Skip', cover),
-    `Why not: the binding cost is ${topName} — about ${money(topVal)} of the ${money(econ.season_cost_usd)} season total (gas ${money(econ.gas_usd)}, time ${money(econ.time_usd)}, deposit opportunity ${money(econ.opp_usd)}). The position of about ${money(econ.dep_mid_usd)} is a thin slice of ${money(p.tvl_usd)} TVL, so its pro-rata share of the expected launch value is only about ${money(econ.expected_share_usd)}.`,
-    `What would change the verdict: a launch value near ${money(fittedValue * needMult)} (about ${needMult.toFixed(1)}x the fitted ${money(fittedValue)}), a materially larger position, or gas and time well below the plan's figures would lift the cover toward 0.30x and a Marginal verdict.`,
+    verdictStep(p, econ, np),
+    `Why not: the modelled drop of ${money(np.drop)} falls short of the season's cash fees of ${money(np.fees)} — gas ${money(econ.gas_usd)} over ${econ.tx_count} transactions; time and capital are not charged as fees (time is the $25/h hurdle, capital the T-bill carry) — before any T-bill carry. The deposit of ${money(np.deposit)} is a thin slice of ${money(p.tvl_usd)} TVL, so its pro-rata share of the implied value is small.`,
+    `What would change the verdict: a drop share of ${beShare} or more (against the standard 7.5%), token odds of ${beOdds}, or a launch value near ${beValue} would bring the drop level with the fees; a Farm verdict would then also need the T-bill carry covered and $25 an hour.`,
   ];
 }
 
@@ -961,7 +1254,8 @@ function accounting(snap: Snapshot): Accounting {
 // ---------- board assembly ----------
 
 export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } {
-  const models = fitModels(snap);
+  const boardProtocols = snap.protocols.filter((p) => noToken(p) && eligible(p));
+  const models = fitModels(snap, boardProtocols);
   const acct = accounting(snap);
   const peers = snap.protocols.filter((p) => !noToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const wl = new Set(snap.watchlist);
@@ -987,17 +1281,26 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
     const fLater = models.odds.prevalence(p, a + HORIZON_YEARS);
     return clamp((fLater - fNow) / Math.max(1 - fNow, 1e-6), 0.001, 0.999);
   };
-  // Nearest priced peers by ln(TVL), for context in the detail view.
+  // Nearest priced peers by ln(TVL), with each peer's leave-one-out model
+  // prediction (the value model refit without that peer) for the detail view.
   const peerRefs = (p: SnapshotProtocol): PeerRef[] => {
     const lt = Math.log(Math.max(p.tvl_usd, 1));
     return peers
-      .map((q) => ({ name: q.name, ratio: q.mcap_usd! / q.tvl_usd, d: Math.abs(Math.log(q.tvl_usd) - lt) }))
+      .map((q, qi) => {
+        const ratio = q.mcap_usd! / q.tvl_usd;
+        const looPred = Math.exp(models.value.looPred[qi]!);
+        return {
+          name: q.name, ratio: round4(ratio), category: q.category,
+          tvl_usd: Math.round(q.tvl_usd), mcap_usd: Math.round(q.mcap_usd!),
+          loo_pred_ratio: round4(looPred), miss_x: round4(ratio / looPred),
+          d: Math.abs(Math.log(q.tvl_usd) - lt),
+        };
+      })
       .sort((x, y) => x.d - y.d || x.name.localeCompare(y.name))
-      .slice(0, 3)
-      .map(({ name, ratio }) => ({ name, ratio: round4(ratio) }));
+      .slice(0, 6)
+      .map(({ d, ...rest }) => rest);
   };
 
-  const boardProtocols = snap.protocols.filter((p) => noToken(p) && eligible(p));
   const partial = boardProtocols.map((p) => {
     const { ratio, value } = fittedValue(p);
     return { p, ratio, value, odds: launchOdds(p) };
@@ -1013,21 +1316,19 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
   });
   scored.sort((x, y) => y.ev - x.ev || x.p.slug.localeCompare(y.p.slug));
 
+  // Exit trigger basis: the 5th percentile of the snapshot's own 7-day TVL
+  // changes; a row's trigger is its TVL after a week that bad.
+  const changes = snap.protocols.map((p) => p.change_7d).filter((c): c is number => c !== null).sort((a, b) => a - b);
+  const exitDropPct = quantile(changes, 0.05);
+  const round2 = (v: number) => Math.round(v * 100) / 100;
   const rows: RadarRow[] = scored.map((s, i) => {
-    // Interval-overlap rank range: how far the rank could move if every row
-    // sat at the unfavourable end of its own interquartile value range.
-    let rankLow = 1, rankHigh = 1;
-    for (let j = 0; j < scored.length; j++) {
-      if (j === i) continue;
-      if (scored[j]!.low > s.high) rankLow++;
-      if (scored[j]!.high > s.low) rankHigh++;
-    }
     const ctx = farmCtx(s.p);
     const econ = farmEconomics(s.p, ctx, s.value * s.odds);
-    const { verdict, cover } = verdictOf(econ);
-    const steps = verdict === 'Skip'
-      ? skipSteps(s.p, econ, cover, s.value)
-      : [verdictStep(s.p, econ, verdict, cover), ...farmSteps(s.p)];
+    const np = netPrice(econ, s.ev, s.p.tvl_usd, s.odds, Math.round(s.value));
+    const boot = models.boot.rows.get(s.p.slug)!;
+    const steps = np.verdict === 'Skip'
+      ? skipSteps(s.p, econ, np)
+      : [verdictStep(s.p, econ, np), ...farmSteps(s.p)];
     const base: BoardRow = { slug: s.p.slug, name: s.p.name, rank: i + 1, implied_value_usd: s.ev, farm_steps: steps };
     return {
       ...base, category: s.p.category, chains: s.p.chains, tvl_usd: s.p.tvl_usd,
@@ -1036,12 +1337,49 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
       value_low_usd: Math.round(s.value * models.value.residMultLo),
       value_high_usd: Math.round(s.value * models.value.residMultHi),
       odds: round4(s.odds), odds_age_years: s.p.listed_at ? Math.round((ageYears(snap, s.p) ?? 0) * 10) / 10 : null,
-      rank_low: rankLow, rank_high: rankHigh,
-      verdict, cover: round4(cover), econ, peer_refs: peerRefs(s.p),
+      rank_low: boot.rankLo, rank_high: boot.rankHi,
+      // Printed bands are the leave-one-out residual quantiles of the value
+      // fit (log space) applied to this row's implied value — NOT the
+      // bootstrap spread. The rank range above stays the bootstrap one.
+      ev_p10: Math.max(1, Math.round(s.ev * models.value.residMultP10)),
+      ev_p25: Math.max(1, Math.round(s.ev * models.value.residMultLo)),
+      ev_p75: Math.max(1, Math.round(s.ev * models.value.residMultHi)),
+      ev_p90: Math.max(1, Math.round(s.ev * models.value.residMultP90)),
+      verdict: np.verdict, cover: round4(np.cover),
+      deposit_usd: round2(np.deposit), drop_usd: round2(np.drop), fees_usd: round2(np.fees),
+      carry_usd: round2(np.carry), net_fees_usd: round2(np.netFees), net_tbill_usd: round2(np.netTbill),
+      net_per_hour: round2(np.netPerHour),
+      be_drop_share_pct: np.beDropSharePct !== null ? Math.round(np.beDropSharePct * 10) / 10 : null,
+      be_odds: np.beOdds !== null ? round4(np.beOdds) : null,
+      be_value_usd: np.beValueUsd !== null ? Math.round(np.beValueUsd) : null,
+      exit_tvl_usd: Math.round(s.p.tvl_usd * (1 + exitDropPct / 100)),
+      econ, peer_refs: peerRefs(s.p),
     };
   });
   const board: BoardRow[] = rows.map(({ slug, name, rank, implied_value_usd, farm_steps }) => ({ slug, name, rank, implied_value_usd, farm_steps }));
   const labelsOf = (terms: string[]) => Object.fromEntries(terms.map((t) => [t, TERM_LABELS[t] ?? t]));
+  // FNV-1a (32-bit) over the canonical board string, one line per row in rank
+  // order: "rank:slug:implied_value_usd". The dashboard recomputes the same
+  // hash over the rows it renders and only claims a match when they agree.
+  const fnv1a = (str: string): string => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return ('0000000' + (h >>> 0).toString(16)).slice(-8);
+  };
+  const boardChecksum = fnv1a(board.map((r) => r.rank + ':' + r.slug + ':' + r.implied_value_usd).join('\n'));
+  const whyOf = (p: SnapshotProtocol): string => {
+    const ex = exclusionOf(p);
+    if (ex === 'category') return 'category: ' + (p.category ?? '');
+    if (ex === 'version') return 'name ends in a version marker';
+    if (ex === 'word') return 'name carries a wrapped/staked word';
+    if (ex === 'exchange') return 'name begins with an exchange name';
+    return '';
+  };
+  const setAsideTop = snap.protocols
+    .filter((p) => noToken(p) && !eligible(p))
+    .sort((a, b) => b.tvl_usd - a.tvl_usd)
+    .slice(0, 6)
+    .map((p) => ({ name: p.name, tvl_usd: Math.round(p.tvl_usd), why: whyOf(p) }));
   return {
     board,
     radar: {
@@ -1052,7 +1390,11 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
         n: acct.peers_priced,
         blind_median_miss_x: models.value.blindMedianMissX,
         blind_within_2x_pct: models.value.blindWithin2xPct,
+        wf_median_miss_x: models.value.wfMedianMissX,
+        flat_loo_median_miss_x: models.value.flatLooMedianMissX,
+        flat_wf_median_miss_x: models.value.flatWfMedianMissX,
         resid_mult_lo: round4(models.value.residMultLo), resid_mult_hi: round4(models.value.residMultHi),
+        resid_mult_p10: round4(models.value.residMultP10), resid_mult_p90: round4(models.value.residMultP90),
         cat_lambda: models.value.gate.lambda,
       },
       odds: {
@@ -1060,11 +1402,32 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
         coef: models.odds.coef, loo: round6(models.odds.gate.loo), wf: round6(models.odds.gate.wf),
         n: snap.protocols.filter((p) => p.listed_at !== null).length,
         horizon_years: HORIZON_YEARS, cat_lambda: models.odds.gate.lambda,
+        auc_loo: models.odds.aucLoo, auc_wf: models.odds.aucWf,
+        base_loo: models.odds.baseLoo, base_wf: models.odds.baseWf,
       },
       term_tests: models.tests,
       accounting: acct,
       assumptions: { risk_free_pct: RISK_FREE * 100, time_usd_per_hour: TIME_USD_H, horizon_years: HORIZON_YEARS },
       peers_priced: acct.peers_priced, pre_token: acct.board,
+      boot: {
+        n: models.boot.n, seed: models.boot.seed,
+        value_se: models.boot.valueSe, odds_se: models.boot.oddsSe,
+        honesty_p50_pct: models.boot.honestyP50, honesty_p80_pct: models.boot.honestyP80,
+        boot_peer_p50_pct: models.boot.bootPeerP50, boot_peer_p80_pct: models.boot.bootPeerP80,
+      },
+      farm: {
+        deposit_cap_usd: PLAN_DEPOSIT_CAP, deposit_tvl_frac: PLAN_DEPOSIT_TVL_FRAC,
+        drop_share: PLAN_DROP_SHARE, horizon_weeks: PLAN_HORIZON_WEEKS,
+      },
+      board_checksum: boardChecksum,
+      set_aside_top: setAsideTop,
+      exit_drop_pct: Math.round(exitDropPct * 100) / 100,
+      a4: {
+        lambda: models.a4.lambda, loo_with: models.a4.looWith, wf_with: models.a4.wfWith,
+        loo_rel_pct: models.a4.looRelPct, wf_rel_pct: models.a4.wfRelPct,
+        blind_miss_with: models.a4.blindMissWith, wf_miss_with: models.a4.wfMissWith,
+        noise_failed: models.a4.noiseFailed, adopted: models.a4.adopted,
+      },
     },
   };
 }

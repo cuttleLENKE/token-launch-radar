@@ -8,10 +8,44 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand"><svg class="radar" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" class="ring"/><circle cx="24" cy="24" r="14" class="ring"/><circle cx="24" cy="24" r="7" class="ring"/><g class="sweep"><path d="M24 24 L24 3 A21 21 0 0 1 38.8 9.2 Z"/></g><circle cx="34" cy="16" r="2.4" class="blip"/><circle cx="16" cy="31" r="2.4" class="blip"/><circle cx="24" cy="24" r="2.2" class="hub"/></svg><h1>Token Launch Radar</h1></div>
-  <p class="tag">Every eligible pre-token protocol, ranked by expected launch value — a fitted value if it launches, times fitted odds that it does — and what farming it would actually cost you.</p>
-  <div id="stats" class="stats"></div>
+  <div class="brand"><svg class="radar" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" class="ring"/><circle cx="24" cy="24" r="14" class="ring"/><circle cx="24" cy="24" r="7" class="ring"/><g class="sweep"><path d="M24 24 L24 3 A21 21 0 0 1 38.8 9.2 Z"/></g><circle cx="34" cy="16" r="2.4" class="blip"/><circle cx="16" cy="31" r="2.4" class="blip"/><circle cx="24" cy="24" r="2.2" class="hub"/></svg><h1>Token Launch Radar</h1><span id="snapline" class="snapline"></span></div>
+  <p class="tag">Pre-token protocols ranked by what their launch would be worth if the record stayed as it is — and what farming each nets after fees and T-bill carry.</p>
 </header>
+<div id="integrity" class="integrity"></div>
+<section class="coverblock">
+  <div id="stats" class="stats"></div>
+  <div id="accounting"></div>
+  <div id="ev3" class="ev3"></div>
+</section>
+<section class="controls">
+  <div class="seg" role="group" aria-label="Board scope">
+    <button id="view-wl" type="button">Watchlist</button>
+    <button id="view-all" type="button">Full board</button>
+  </div>
+  <div id="vchips" class="vchips" role="group" aria-label="Verdict filter"></div>
+  <input id="q" type="search" placeholder="Search name or slug…" aria-label="Search">
+  <select id="cat" aria-label="Category"><option value="">All categories</option></select>
+  <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
+  <div class="scen" id="scen-dep"><span>Deposit</span></div>
+  <div class="scen" id="scen-share"><span>Drop share</span></div>
+  <div class="scen" id="scen-tbill"><span>T-bill</span></div>
+</section>
+<main>
+  <div id="boardline" class="boardline"></div>
+  <table id="board">
+    <thead><tr>
+      <th data-k="rank">#</th><th data-k="name">Protocol</th>
+      <th data-k="tvl_usd" class="num">TVL</th><th data-k="change_7d" class="num">7d</th>
+      <th data-k="age" class="num">No-token age</th>
+      <th data-k="odds" class="num">Token odds</th><th data-k="value_usd" class="num">If it launches</th>
+      <th data-k="implied_value_usd" class="num">Implied value · P25–P75</th>
+      <th data-k="net_fees_usd">Verdict · net of fees</th><th data-k="nethour" class="num">Net/hour</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div id="marginals"></div>
+  <aside id="detail" class="detail" hidden></aside>
+</main>
 <section class="chart hero">
   <h2>Expected value vs 7-day TVL change — full board</h2>
   <div id="scatter"></div>
@@ -20,39 +54,20 @@
 <section class="method">
   <h2>How the expected value is derived</h2>
   <p id="method-text"></p>
+  <div id="formulae" class="formulae"></div>
   <div id="ratios" class="ratios"></div>
 </section>
 <section class="method evidence">
   <h2>Evidence — every term had to earn its place</h2>
   <p id="evidence-text"></p>
+  <p id="method-text-2"></p>
+  <div id="formulae-2" class="formulae"></div>
   <h3>Value model — held-out tests (mean squared error on ln ratio, lower is better)</h3>
   <div id="tests-value"></div>
   <h3>Launch-odds model — held-out tests (Brier score, lower is better)</h3>
   <div id="tests-odds"></div>
   <p id="accounting-text"></p>
 </section>
-<section class="controls">
-  <div class="seg" role="group" aria-label="Board scope">
-    <button id="view-wl" type="button">Watchlist</button>
-    <button id="view-all" type="button">Full board</button>
-  </div>
-  <input id="q" type="search" placeholder="Search name or slug…" aria-label="Search">
-  <select id="cat" aria-label="Category"><option value="">All categories</option></select>
-  <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
-  <span id="count" class="count"></span>
-</section>
-<main>
-  <table id="board">
-    <thead><tr>
-      <th data-k="rank">#</th><th data-k="name">Protocol</th><th data-k="category">Category</th>
-      <th data-k="tvl_usd" class="num">TVL</th><th data-k="change_7d" class="num">7d %</th>
-      <th data-k="odds" class="num">Launch odds (2y)</th><th data-k="implied_value_usd" class="num">Expected value</th>
-      <th data-k="cover">Farm verdict</th><th>Chains</th>
-    </tr></thead>
-    <tbody id="rows"></tbody>
-  </table>
-  <aside id="detail" class="detail" hidden></aside>
-</main>
 <footer>Expected values are this radar's own estimates from the sealed snapshot — not a prediction that any token will launch. Launch odds are a cross-sectional estimate from the snapshot's record, not a cohort follow-up. Protocols are described as recording no token, per the snapshot.</footer>
 <script src="../data.js"></script>
 <script src="app.js"></script>
