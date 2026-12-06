@@ -1,8 +1,8 @@
 # token-launch-radar
 
 [![make.fun · token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
-[![rank](https://make.fun/badge/token-radar-01/ljfzxhlekljn304-source/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
-[![reward](https://make.fun/badge/token-radar-01/ljfzxhlekljn304-source/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![rank](https://make.fun/badge/token-radar-01/cuttleLENKE/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
+[![reward](https://make.fun/badge/token-radar-01/cuttleLENKE/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
 A token launch radar: it reads a sealed DefiLlama snapshot and ranks every eligible protocol that records no token by expected launch value — a fitted estimate of what a launch would be worth, multiplied by a fitted estimate of the odds that it launches within two years — then renders a sortable, filterable static dashboard whose detail view shows each expected value's build-up, the value model's own residual range, the season economics behind a Farm / Marginal / Skip verdict, and a farm plan generated from the protocol's own chains, category and TVL.
 
